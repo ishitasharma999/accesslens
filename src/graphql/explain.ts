@@ -3,6 +3,7 @@ import { requireRole } from "../auth/guards.js";
 import { AppError } from "../lib/errors.js";
 import { PiiLeakError } from "../llm/call-model.js";
 import { explainRisk } from "../llm/explain-risk.js";
+import { EXPLANATIONS_PER_HOUR, explanationsLeft } from "../llm/quota.js";
 import { loadRolesPolicy } from "../policy/roles.js";
 import type { GraphQLContext } from "./context.js";
 
@@ -31,6 +32,12 @@ export const explainResolvers = {
           extensions: { code: "SERVICE_UNAVAILABLE" },
         });
       }
+      const actor = `user:${user.id}`;
+      if ((await explanationsLeft(ctx.db, actor)) === 0) {
+        throw new GraphQLError(`Limit of ${EXPLANATIONS_PER_HOUR} explanations per hour reached`, {
+          extensions: { code: "TOO_MANY_REQUESTS", http: { status: 429 } },
+        });
+      }
       const findingId = Number(args.findingId);
       if (!Number.isInteger(findingId) || findingId <= 0) {
         throw new GraphQLError("Invalid finding id", { extensions: { code: "BAD_USER_INPUT" } });
@@ -38,7 +45,7 @@ export const explainResolvers = {
 
       try {
         const result = await explainRisk(
-          { db: ctx.db, client: ctx.llm.client, model: ctx.llm.model, policy: loadRolesPolicy(), actor: `user:${user.id}` },
+          { db: ctx.db, client: ctx.llm.client, model: ctx.llm.model, policy: loadRolesPolicy(), actor },
           findingId,
         );
         return { ...result, findingId: String(result.findingId) };

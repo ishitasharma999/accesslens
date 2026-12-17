@@ -206,6 +206,7 @@ hash = sha256( prev_hash + canonicalJSON({ occurredAt, actor, action, entityType
 - **Guard**: `callModel` is the only function that talks to the model. It serializes everything we send (system prompt, tools, the finding, tool results) and throws `PiiLeakError` **before** sending if any known value appears (case-insensitive, whole word). It fails closed, and its error message never contains the value.
 - **Test**: a recording fake client plays a full tool-use conversation; the test fails if any seeded name, email or login appears in any request. Another test plants personal data inside the finding's details to prove it is caught.
 - Refusals are handled (`stop_reason: "refusal"`), with server-side fallback enabled; the audit entry records the model and tools used, never prompt or answer text.
+- Cost control: at most 20 explanations per user per hour (counted from the audit log), so one request cannot repeat the mutation under many aliases to run up the bill.
 
 ---
 

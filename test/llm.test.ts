@@ -220,3 +220,31 @@ describe("explainFindingRisk mutation", () => {
     expect(res.data.explainFindingRisk).toEqual({ explanation: "Reduce to write.", toolCalls: [] });
   });
 });
+
+describe("explanation quota", () => {
+  it("stops one user after the hourly limit, even inside a single aliased request", async () => {
+    const { EXPLANATIONS_PER_HOUR } = await import("../src/llm/quota.js");
+    const [f] = await db.select().from(findings).where(eq(findings.rule, "PRIVILEGE_CREEP"));
+    const replies = Array.from({ length: EXPLANATIONS_PER_HOUR + 5 }, () => () => ({
+      content: [text("ok")],
+      stop_reason: "end_turn" as const,
+    }));
+    const llm = new FakeLlm(replies);
+    const app = testApp({ llm: { client: llm, model: "m" } });
+    const { token } = await userWithToken("reviewer");
+
+    // One request, EXPLANATIONS_PER_HOUR + 3 aliased calls.
+    const fields = Array.from({ length: EXPLANATIONS_PER_HOUR + 3 }, (_, i) => `e${i}: explainFindingRisk(findingId: "${f!.id}") { explanation }`);
+    const res = await gql(app, `mutation { ${fields.join(" ")} }`, {}, token);
+
+    expect(llm.requests).toHaveLength(EXPLANATIONS_PER_HOUR);
+    // The field is non-null, so the first refusal nulls the whole result and
+    // GraphQL stops running the remaining aliased mutations.
+    expect(res.errors?.map((e) => e.extensions?.code)).toEqual(["TOO_MANY_REQUESTS"]);
+
+    // Another user still has their own quota.
+    const other = await userWithToken("auditor");
+    const ok = await gql(app, `mutation { explainFindingRisk(findingId: "${f!.id}") { explanation } }`, {}, other.token);
+    expect(ok.errors).toBeUndefined();
+  });
+});

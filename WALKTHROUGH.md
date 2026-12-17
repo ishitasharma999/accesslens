@@ -1104,3 +1104,29 @@ Lockout after 5 failures even with the right password (and a `auth.login_locked`
 
 ### Verification
 `npm run typecheck`: passes. `npm test`: 155 of 155 pass.
+
+---
+
+## Improvement: per-user quota for LLM explanations
+
+Found during a review pass: GraphQL lets one request call the same mutation many times under different **aliases** (`a: explainFindingRisk(...) b: explainFindingRisk(...) ...`). Each call is one or more paid model requests, so a single HTTP request (which the per-IP rate limit counts once) could run up a large bill.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `src/llm/quota.ts` | `explanationsLeft(db, actor, now)`: 20 per user per rolling hour |
+| `src/graphql/explain.ts` | Checks the quota before each explanation; `TOO_MANY_REQUESTS` (429) when used up |
+| `test/llm.test.ts` | Quota test |
+
+### Design
+- The quota counts the `finding.explained` audit entries for this user in the last hour, the same "derive it from the audit log" pattern as the login lockout. No new table, and the numbers an auditor sees are the numbers enforced.
+- The check runs before **each** explanation. Mutations execute one after another, and each successful explanation writes its audit entry before the next one starts, so the count is accurate even within one request.
+- A detail the test revealed: `explainFindingRisk` returns a non-null type, so when one aliased call fails, GraphQL nulls the whole result and does not run the remaining mutations. The first refused call ends the request.
+- Per user, not global: one heavy user cannot use up everyone's allowance.
+
+### Tests
+One request with 23 aliased calls produces exactly 20 model requests and one `TOO_MANY_REQUESTS` error; another user still gets an explanation.
+
+### Verification
+`npm run typecheck`: passes. `npm test`: 156 of 156 pass.
