@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
-import { check, date, pgTable, primaryKey, serial, text, timestamp, bigint } from "drizzle-orm/pg-core";
+import type { Permission } from "../policy/permissions.js";
+import { bigint, check, date, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, unique } from "drizzle-orm/pg-core";
 
 // ---------- HR roster (imported from CSV in step 3) ----------
 
@@ -49,7 +50,7 @@ export const githubRepoPermissions = pgTable(
   {
     repo: text("repo").notNull(),
     login: text("login").notNull(),
-    permission: text("permission").notNull(), // 'read' | 'triage' | 'write' | 'maintain' | 'admin'
+    permission: text("permission").notNull().$type<Permission>(), // 'read' | 'triage' | 'write' | 'maintain' | 'admin'
     syncedAt: timestamp("synced_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -59,4 +60,51 @@ export const githubRepoPermissions = pgTable(
       sql`${t.permission} in ('read', 'triage', 'write', 'maintain', 'admin')`,
     ),
   ],
+);
+
+// ---------- Drift engine (step 5) ----------
+
+export const DRIFT_RULES = ["ORPHANED_ACCOUNT", "UNMAPPED_ACCOUNT", "PRIVILEGE_CREEP", "STALE_ADMIN"] as const;
+export type DriftRule = (typeof DRIFT_RULES)[number];
+
+// One row per problem. The same problem found again updates the same row
+// (unique on rule + login + resource) instead of creating duplicates.
+export const findings = pgTable(
+  "findings",
+  {
+    id: serial("id").primaryKey(),
+    rule: text("rule").notNull().$type<DriftRule>(),
+    login: text("login").notNull(),
+    resource: text("resource").notNull(), // "org", "org-admin", "repo:<name>" or "team:<slug>"
+    details: jsonb("details").notNull().$type<Record<string, unknown>>(),
+    status: text("status").notNull().default("open"), // 'open' | 'resolved'
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("findings_rule_login_resource_unique").on(t.rule, t.login, t.resource),
+    check("findings_status_check", sql`${t.status} in ('open', 'resolved')`),
+    check(
+      "findings_rule_check",
+      sql`${t.rule} in ('ORPHANED_ACCOUNT', 'UNMAPPED_ACCOUNT', 'PRIVILEGE_CREEP', 'STALE_ADMIN')`,
+    ),
+  ],
+);
+
+// One row per scheduled drift run. run_key is unique, so the same run
+// (for example "the 14:00 hourly run") can only succeed once.
+export const driftRuns = pgTable(
+  "drift_runs",
+  {
+    id: serial("id").primaryKey(),
+    runKey: text("run_key").notNull().unique(),
+    status: text("status").notNull(), // 'running' | 'succeeded' | 'failed'
+    attempts: integer("attempts").notNull().default(0),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    error: text("error"),
+    summary: jsonb("summary").$type<Record<string, number>>(),
+  },
+  (t) => [check("drift_runs_status_check", sql`${t.status} in ('running', 'succeeded', 'failed')`)],
 );

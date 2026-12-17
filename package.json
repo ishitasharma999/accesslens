@@ -20,7 +20,8 @@
     "db:migrate": "tsx src/scripts/migrate.ts",
     "db:migrate:test": "tsx src/scripts/migrate.ts --test",
     "roster:import": "tsx src/scripts/import-roster.ts",
-    "github:sync": "tsx src/scripts/github-sync.ts"
+    "github:sync": "tsx src/scripts/github-sync.ts",
+    "drift:run": "tsx src/scripts/drift-run.ts"
   },
   "dependencies": {
     "@octokit/rest": "^22.0.1",

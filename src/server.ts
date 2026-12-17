@@ -1,6 +1,8 @@
 import { config } from "./config.js";
 import { createApp } from "./app.js";
 import { pingDb, pool } from "./db/client.js";
+import { startScheduler, type Scheduler } from "./drift/scheduler.js";
+import { scheduledDriftJob } from "./jobs/scheduled-drift.js";
 
 const app = createApp({ pingDb });
 
@@ -8,10 +10,17 @@ const server = app.listen(config.PORT, () => {
   console.log(`AccessLens listening on http://localhost:${config.PORT} (${config.NODE_ENV})`);
 });
 
+let scheduler: Scheduler | undefined;
+if (config.schedulerEnabled) {
+  scheduler = startScheduler(config.DRIFT_INTERVAL_MINUTES, scheduledDriftJob);
+  console.log(`Scheduler on: GitHub sync + drift every ${config.DRIFT_INTERVAL_MINUTES} minutes`);
+}
+
 // Render and Docker send SIGTERM on shutdown. Stop taking new
 // connections, let in-flight requests finish, then close the DB pool.
 function shutdown(signal: string): void {
   console.log(`${signal} received, shutting down`);
+  scheduler?.stop();
   server.close(async () => {
     await pool.end();
     process.exit(0);

@@ -18,9 +18,12 @@ const envSchema = z.object({
   // An empty value in .env ("GITHUB_TOKEN=") counts as not set.
   GITHUB_ORG: z.string().optional().transform((v) => v || undefined),
   GITHUB_TOKEN: z.string().optional().transform((v) => v || undefined),
+  // Scheduled sync + drift. Defaults to on, except in tests.
+  SCHEDULER_ENABLED: z.enum(["true", "false"]).optional(),
+  DRIFT_INTERVAL_MINUTES: z.coerce.number().int().min(1).default(60),
 });
 
-export type Config = z.infer<typeof envSchema> & { databaseUrl: string };
+export type Config = z.infer<typeof envSchema> & { databaseUrl: string; schedulerEnabled: boolean };
 
 function loadConfig(): Config {
   const env = envSchema.parse(process.env);
@@ -34,7 +37,10 @@ function loadConfig(): Config {
     databaseUrl = env.TEST_DATABASE_URL;
   }
 
-  return { ...env, databaseUrl };
+  const schedulerEnabled =
+    env.SCHEDULER_ENABLED !== undefined ? env.SCHEDULER_ENABLED === "true" : env.NODE_ENV !== "test";
+
+  return { ...env, databaseUrl, schedulerEnabled };
 }
 
 // Parse once at startup. A bad value crashes the process immediately

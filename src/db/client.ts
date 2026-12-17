@@ -1,4 +1,4 @@
-import { drizzle } from "drizzle-orm/node-postgres";
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { config } from "../config.js";
 import * as schema from "./schema.js";
@@ -21,7 +21,8 @@ pool.on("error", (err) => {
 });
 
 export const db = drizzle(pool, { schema });
-export type Db = typeof db;
+// The query API, whether it runs on the pool or on one borrowed connection.
+export type Db = NodePgDatabase<typeof schema>;
 
 // Cheapest possible query: proves we can reach Postgres and run SQL.
 export async function pingDb(): Promise<void> {

@@ -369,3 +369,84 @@ Tests cover: `Retry-After`, rate-limit reset, exponential backoff ranges, no ret
 - **What if the sync fails halfway?** Read fully, then write in one transaction. Readers see old or new, never partial.
 - **Why effective permissions from `collaborators?affiliation=all`?** It is what GitHub actually enforces, including team and base permissions; re-deriving it is error-prone.
 - **How do you test code that calls an external API?** Swap the transport (`fetch`), keep the real client logic, and script failures deterministically.
+
+---
+
+## Step 5: Drift engine and scheduler
+
+Goal: compare "should" (roster + policy) with "is" (GitHub snapshot), store each problem once, and run this on a schedule safely even with several app instances.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `src/db/schema.ts`, `drizzle/0001_findings_and_drift_runs.sql` | `findings` and `drift_runs` tables |
+| `src/drift/rules.ts` | `evaluateDrift()`: the four rules as a pure function |
+| `src/drift/store.ts` | Load inputs, upsert/resolve findings |
+| `src/drift/run.ts` | `runDrift()`: advisory lock, run_key idempotency, retries, run bookkeeping |
+| `src/drift/scheduler.ts` | `runKeyFor()` and `startScheduler()` |
+| `src/jobs/scheduled-drift.ts` | The scheduled job: GitHub sync, then drift |
+| `src/lib/retry.ts` | Small generic retry with exponential backoff |
+| `src/scripts/drift-run.ts` | `npm run drift:run [-- run-key]` |
+| `src/server.ts`, `src/config.ts` | Start/stop the scheduler; `SCHEDULER_ENABLED`, `DRIFT_INTERVAL_MINUTES` |
+| `src/db/client.ts` | `Db` is now `NodePgDatabase<typeof schema>` so code works on the pool or one connection |
+
+### The four rules (`src/drift/rules.ts`)
+For every login with **any** access (org members plus repo collaborators, so outside collaborators are included):
+1. **UNMAPPED_ACCOUNT**: no employee has this `github_login`. Someone has access and HR cannot say who they are.
+2. **ORPHANED_ACCOUNT**: the employee is `terminated`, or their `end_date` is before today (HR sometimes forgets to flip the status). The account should be removed entirely, so no further rules are reported for that login; listing every excess permission of a leaver would be noise.
+3. **PRIVILEGE_CREEP**: an active employee has a repo permission above their role's `maxRepoPermission` (`resource = repo:<name>`), or is in a team not in the role's `allowedTeams` (`resource = team:<slug>`).
+4. **STALE_ADMIN**: an active employee is an org admin (owner) but their role has `orgAdminAllowed: false`. Typically left over from a past role or a one-time task. (GitHub's org audit log, which would show actual admin activity, needs Enterprise, so "stale" here means "no longer justified by role".)
+
+`evaluateDrift(inputs, policy, today)` is a **pure function**: no database, no clock (today is a parameter). That makes each rule trivially unit-testable and the results deterministic. If an employee's role is missing from the policy it throws rather than skipping the person: silently skipping would hide access from the review.
+
+`details` (jsonb) stores the evidence, e.g. `{ role: "engineer", actual: "admin", allowed: "write" }`, so a reviewer sees why without recomputing.
+
+### Findings table and upsert (`src/drift/store.ts`)
+- Unique constraint on `(rule, login, resource)`: the identity of a problem. The same problem found in 100 runs is **one row**, with `first_seen_at` kept from the first time and `last_seen_at` updated each time. This is what makes "how long has this been open" answerable.
+- Upsert: `INSERT ... ON CONFLICT (rule, login, resource) DO UPDATE SET last_seen_at = now(), details = excluded.details, status = 'open', resolved_at = null`. The last two reopen a finding that was resolved and came back.
+- Open findings not found in this run are marked `resolved` with `resolved_at`. Nothing is deleted: the history is evidence for auditors.
+- Summary counts (`opened`, `reopened`, `stillOpen`, `resolved`, `totalOpen`) are stored on the run.
+- Reading inputs and writing findings happen in **one transaction**, so findings always correspond to one consistent snapshot of the data.
+
+### Running safely (`src/drift/run.ts`)
+Three separate protections, each for a different failure:
+
+1. **Postgres advisory lock: only one instance runs at a time.** With two app instances (or a manual run during a scheduled one), both would evaluate and upsert concurrently. `pg_try_advisory_lock(728301455)` is a lock on an arbitrary number, held by one database session. `try` means "do not wait": if someone else has it, return `skipped_locked` immediately. Advisory locks belong to a **connection**, so the run borrows one connection from the pool (`pool.connect()`) and does everything on it, then `pg_advisory_unlock` in `finally`. If the process crashes, Postgres drops the connection and the lock is released automatically, so a crash can never leave the lock stuck. That is the big advantage over a "locked" flag in a table.
+
+2. **`run_key`: the same run never happens twice.** The scheduler names each time window, e.g. `drift:60m:2026-12-18T14:00:00.000Z`. `drift_runs.run_key` is unique. Inside the lock, if that key already `succeeded`, return `skipped_duplicate`. If it `failed`, or is stuck `running` (a crashed process: we hold the lock, so nobody else can be running it), the run takes the row over and tries again. This is idempotency: calling it twice has the same effect as calling it once.
+
+3. **Retries with backoff: transient errors do not lose a run.** Evaluation runs inside `retry()` (3 attempts, 2s then 4s). Each attempt increments `attempts`. If all fail, the row becomes `failed` with the error message and the error is rethrown. Because the key did not succeed, the next scheduler tick in the same window tries again.
+
+The order matters: **lock first, then check the key.** Checking the key without the lock would let two instances both see "not run yet" and both run it.
+
+`prepare()` runs after the lock is taken, so the GitHub sync in the scheduled job is also protected by the lock and not duplicated across instances.
+
+### Scheduler (`src/drift/scheduler.ts`, `src/jobs/scheduled-drift.ts`)
+- `runKeyFor(now, interval)` floors the time to the window start. Every instance computes the same key for the same window.
+- `startScheduler` runs a tick immediately and then **every minute**. Most ticks are cheap no-ops (`skipped_duplicate`). Ticking more often than the interval means a run that failed at 14:00 is retried at 14:01 instead of waiting until 15:00.
+- A `busy` flag stops one process from overlapping its own ticks. The advisory lock covers other processes.
+- A tick never throws (errors are logged), so one bad run cannot kill the scheduler. `timer.unref()` lets the process exit even though the interval exists; `stop()` is called on shutdown.
+- The job loads `roles.json` on every run, so policy changes apply without a restart. If GitHub is not configured or the sync fails, drift still runs on the last good snapshot.
+- Enabled by default except in tests (`SCHEDULER_ENABLED` overrides). In-process scheduling is fine for a single Render service; the lock and run keys make it correct even if it is scaled to several instances.
+
+### `src/db/client.ts`: the `Db` type
+`Db` was `typeof db`, which includes the pool as `$client`. A Drizzle instance on one borrowed connection has a different `$client`, so it did not fit. `Db = NodePgDatabase<typeof schema>` is just the query API, which both satisfy.
+
+### Tests
+- `drift-rules.test.ts` (pure): no findings when compliant; unmapped members and outside collaborators; orphaned by status and by past end date (and no other findings for them); end date today is not orphaned; repo and team creep with exact details; stale admin vs allowed admin; unknown role throws.
+- `drift-run.test.ts` (Postgres): seeded scenario produces exactly the four expected findings; same key is skipped; repeated runs keep one row and the original `first_seen_at`; fixed problems resolve and come back as reopened; a held advisory lock gives `skipped_locked`; a failing run records `failed` with `attempts = 3` and the same key later succeeds; a stale `running` row is taken over; the lock is released after a run.
+- `scheduler.test.ts` (fake timers): window keys, immediate run plus one per minute, a failing job does not stop the scheduler, no overlapping ticks.
+- `retry.test.ts`: delays double, last error rethrown.
+
+### Verification
+- `npm run typecheck`: passes. `npm test`: 55 of 55 pass.
+- `npm run drift:run -- demo-1` twice on the dev DB: `succeeded`, then `skipped_duplicate`.
+- Starting the server: the scheduler runs immediately and logs the result; without a GitHub token it says it is using the stored snapshot.
+
+### Interview angles
+- **How do you make a scheduled job safe with multiple instances?** Advisory lock for mutual exclusion, unique run key for idempotency, retries for transient failures, and a run table for visibility.
+- **Why an advisory lock instead of a lock row?** It is released automatically when the session dies, so a crash cannot leave it held.
+- **Why lock before checking the run key?** Check-then-act without the lock is a race.
+- **How do you avoid duplicate findings?** A unique constraint on the finding's identity plus `ON CONFLICT DO UPDATE`.
+- **Why keep resolved findings?** Audit evidence: when it was found, when it was fixed, whether it came back.
