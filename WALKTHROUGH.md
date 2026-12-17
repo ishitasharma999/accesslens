@@ -965,3 +965,42 @@ The fake client (`test/helpers/fake-llm.ts`) plays a script and **records every 
 - **What false positives did you hit and how did you decide?** Names that are common words; check only content we produce, never leak the value in errors, and block rather than risk it.
 - **Why a manual loop instead of the SDK runner?** Every request must pass the guard, tool inputs need translation, and turns are capped.
 - **How do you test LLM features deterministically?** Inject the client, script its replies, record its inputs, and assert on what was sent, not on model wording.
+
+---
+
+## Step 12: CI with GitHub Actions
+
+Goal: every push and pull request is checked automatically on a clean machine against a real Postgres: typecheck, migrations, the full test suite, and the production build.
+
+### File: `.github/workflows/ci.yml`
+
+**Triggers**: pushes to `main` and every pull request.
+
+**`concurrency` with `cancel-in-progress`**: if you push twice quickly, the first run is cancelled; only the latest commit matters, and it saves runner minutes.
+
+**`permissions: contents: read`**: the workflow's automatic token can only read the code. If a dependency were compromised during `npm ci`, it could not push code, create releases or change settings with that token. Least privilege, as with the GitHub sync token.
+
+**`timeout-minutes: 15`**: a hung test (for example waiting on a lock) fails the run instead of burning up to six hours.
+
+**Postgres service container**: `services.postgres` starts `postgres:17` (the same major version as local Docker and Neon) next to the job, with port 5432 mapped. The `--health-cmd pg_isready` options make GitHub wait until Postgres accepts connections before the first step runs, avoiding flaky "connection refused" failures at startup.
+
+**Environment**: `DATABASE_URL`, `TEST_DATABASE_URL`, and a `JWT_SECRET` that is obviously CI-only. None of these are real secrets: the database only exists for the length of the job. Real secrets (production database, API keys) are never needed for tests, which is also why the GitHub and Anthropic clients are injected and faked in tests.
+
+**Steps**
+1. `actions/checkout`, `actions/setup-node` with `node-version-file: .nvmrc` (one source of truth for the Node version: `.nvmrc` is used locally, in CI, and on Render) and npm caching keyed on the lockfile.
+2. `npm ci`: installs exactly what `package-lock.json` pins and fails if `package.json` and the lockfile disagree. `npm install` could silently resolve newer versions, so CI could test different code than you ran locally.
+3. `npm run typecheck`.
+4. Create `accesslens_test` with `psql` (locally the Docker init script does this).
+5. `npm run db:migrate` and `npm run db:migrate:test`: applying every migration from scratch on an empty database proves the migration history is complete and in order. (The test `globalSetup` would migrate the test database anyway; running it as its own step makes a migration failure show up as a clearly named failed step.)
+6. `npm test`: all unit and integration tests against the real Postgres, including the scratch-database migration test, advisory locks, triggers and concurrency tests. These are the parts mocks could not prove.
+7. `npm run build`: the production build compiles (it uses `tsconfig.build.json`, which differs from the typecheck config).
+
+### Verification
+- The first run on GitHub (commit `7d4a185`) passed every step in 49 seconds: install, typecheck, create database, migrate, 150 tests, build.
+- `npm ci` and `npm run build` were also run locally first.
+
+### Interview angles
+- **Why a real database in CI instead of mocks?** Constraints, triggers, advisory locks, `ON CONFLICT` and transaction behavior are exactly what mocks would get wrong; a service container makes it cheap.
+- **Why `npm ci`?** Reproducible installs from the lockfile; fails on drift.
+- **How do you keep CI secure?** Read-only token, no production secrets in CI, throwaway credentials for throwaway services.
+- **How do you avoid flaky CI?** Health-checked services, deterministic tests (fake clocks, fake GitHub, fake LLM), isolated test database, no network calls to third parties.
