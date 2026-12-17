@@ -7,6 +7,8 @@ import { createGraphqlHandler } from "./graphql/yoga.js";
 import type { GithubTarget } from "./webhooks/handle-event.js";
 import { createWebhookRouter } from "./webhooks/router.js";
 
+const MAX_GRAPHQL_BODY_BYTES = 100_000;
+
 // Everything the app needs from the outside world is passed in.
 // Production passes real implementations; tests can pass fakes.
 export interface AppDeps {
@@ -50,6 +52,15 @@ export function createApp(deps: AppDeps): Express {
   const graphql = createGraphqlHandler(deps.db, deps.jwtSecret, deps.llm ?? null);
   app.use(
     graphql.graphqlEndpoint,
+    // GraphQL operations are small; refuse oversized bodies before reading them.
+    (req: Request, res: Response, next: NextFunction) => {
+      const length = Number(req.get("content-length") ?? 0);
+      if (length > MAX_GRAPHQL_BODY_BYTES) {
+        res.status(413).json({ errors: [{ message: "Request too large", extensions: { code: "PAYLOAD_TOO_LARGE" } }] });
+        return;
+      }
+      next();
+    },
     // Per-IP ceiling for the whole API; login has its own per-email lockout on top.
     rateLimit({
       windowMs: 60_000,

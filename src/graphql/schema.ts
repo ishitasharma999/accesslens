@@ -142,7 +142,7 @@ function parseId(id: string): number | null {
 const createUserInput = z.object({
   email: z.email(),
   name: z.string().trim().min(1),
-  password: z.string().min(12, "password must be at least 12 characters"),
+  password: z.string().min(12, "password must be at least 12 characters").max(1024),
   role: z.enum(["admin", "reviewer", "auditor"]),
 });
 
@@ -215,6 +215,12 @@ export const schema = createSchema<GraphQLContext>({
 
       Mutation: {
         login: async (_parent, args: { email: string; password: string }, ctx) => {
+          // Reject absurd input before it reaches the audit log (append-only, kept
+          // forever) or scrypt (cost grows with input). 254 is the longest valid
+          // email address; no real password is longer than 1024 characters.
+          if (args.email.length > 254 || args.password.length > 1024) {
+            throw new GraphQLError("Invalid email or password", { extensions: { code: "BAD_USER_INPUT" } });
+          }
           // Brute-force protection: too many recent failures for this email and
           // we stop checking passwords for it until the window passes. Checked
           // before the password, so a correct guess during lockout does not work.

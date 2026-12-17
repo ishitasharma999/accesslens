@@ -63,3 +63,23 @@ describe("GraphQL rate limit", () => {
     expect(res.headers["x-powered-by"]).toBeUndefined();
   });
 });
+
+describe("input size limits", () => {
+  it("rejects an oversized email without writing it to the audit log", async () => {
+    const huge = `${"a".repeat(5000)}@example.com`;
+    const res = await login(huge, "x");
+    expect(res.errors?.[0]?.extensions?.code).toBe("BAD_USER_INPUT");
+    expect(await db.select().from(auditLog)).toHaveLength(0);
+  });
+
+  it("rejects an oversized password before hashing", async () => {
+    const res = await login("a@example.com", "p".repeat(5000));
+    expect(res.errors?.[0]?.extensions?.code).toBe("BAD_USER_INPUT");
+  });
+
+  it("answers 413 for a GraphQL body over 100 KB", async () => {
+    const body = JSON.stringify({ query: `{ me { id } } # ${"x".repeat(150_000)}` });
+    const res = await request(app).post("/graphql").set("content-type", "application/json").send(body);
+    expect(res.status).toBe(413);
+  });
+});

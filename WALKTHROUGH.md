@@ -1130,3 +1130,20 @@ One request with 23 aliased calls produces exactly 20 model requests and one `TO
 
 ### Verification
 `npm run typecheck`: passes. `npm test`: 156 of 156 pass.
+
+---
+
+## Improvement: input size limits
+
+Found during a review pass: a failed login writes the attempted email into the audit log, which is append-only and kept forever, and nothing limited its length. One request could store megabytes permanently. Password length was also unbounded, and scrypt's cost grows with input size.
+
+### Changes
+- `login` rejects an email longer than 254 characters (the maximum length of a valid address) or a password longer than 1024 with `BAD_USER_INPUT`, **before** anything is audited or hashed. `createUser` caps passwords at 1024 too.
+- `/graphql` refuses bodies over 100 KB with `413` based on `Content-Length`, before Yoga reads them. Real operations are a few KB.
+- Known gap: a chunked upload without a `Content-Length` header is not caught by this check. On Render the proxy in front of the app limits request sizes; a stricter version would count bytes while streaming the body.
+
+### Tests (`test/login-protection.test.ts`)
+A 5 KB email is rejected and the audit log stays empty; a 5 KB password is rejected; a 150 KB GraphQL body gets `413`.
+
+### Verification
+`npm run typecheck`: passes. `npm test`: 159 of 159 pass.
