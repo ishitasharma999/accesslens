@@ -1,3 +1,4 @@
+import Anthropic from "@anthropic-ai/sdk";
 import { config } from "./config.js";
 import { createApp } from "./app.js";
 import { db, pingDb, pool } from "./db/client.js";
@@ -10,6 +11,11 @@ const github =
     ? { octokit: createGithubClient(config.GITHUB_TOKEN), org: config.GITHUB_ORG }
     : null;
 
+// The Anthropic client is created only when a key is configured.
+const llm = config.ANTHROPIC_API_KEY
+  ? { client: new Anthropic({ apiKey: config.ANTHROPIC_API_KEY }), model: config.ANTHROPIC_MODEL }
+  : null;
+
 const app = createApp({
   db,
   pingDb,
@@ -17,6 +23,7 @@ const app = createApp({
   webhookSecret: config.GITHUB_WEBHOOK_SECRET,
   github,
   trustProxy: config.NODE_ENV === "production",
+  llm,
 });
 
 const server = app.listen(config.PORT, () => {

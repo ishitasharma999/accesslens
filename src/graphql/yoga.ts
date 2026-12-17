@@ -1,9 +1,9 @@
 import { createYoga } from "graphql-yoga";
 import type { Db } from "../db/client.js";
-import { buildContext } from "./context.js";
+import { buildContext, type LlmConfig } from "./context.js";
 import { schema } from "./schema.js";
 
-export function createGraphqlHandler(db: Db, jwtSecret: string) {
+export function createGraphqlHandler(db: Db, jwtSecret: string, llm: LlmConfig | null) {
   return createYoga({
     schema,
     graphqlEndpoint: "/graphql",
@@ -14,6 +14,6 @@ export function createGraphqlHandler(db: Db, jwtSecret: string) {
     // "Unexpected error." so internals never leak; GraphQLErrors we throw
     // on purpose (UNAUTHENTICATED, FORBIDDEN, BAD_USER_INPUT) pass through.
     maskedErrors: true,
-    context: ({ request }) => buildContext(request, db, jwtSecret),
+    context: ({ request }) => buildContext(request, db, jwtSecret, llm),
   });
 }

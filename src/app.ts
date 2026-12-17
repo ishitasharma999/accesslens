@@ -1,6 +1,7 @@
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import { createAuditRouter } from "./audit/router.js";
 import type { Db } from "./db/client.js";
+import type { LlmConfig } from "./graphql/context.js";
 import { createGraphqlHandler } from "./graphql/yoga.js";
 import type { GithubTarget } from "./webhooks/handle-event.js";
 import { createWebhookRouter } from "./webhooks/router.js";
@@ -18,6 +19,7 @@ export interface AppDeps {
   // header when there really is a proxy, or clients could fake their IP to
   // dodge the rate limit.
   trustProxy?: boolean;
+  llm?: LlmConfig | null; // risk explanations; null when no API key
 }
 
 // Build the Express app without starting a server.
@@ -41,7 +43,7 @@ export function createApp(deps: AppDeps): Express {
 
   // GraphQL before express.json() too: Yoga reads the request body itself, so it must see it
   // before any Express body parser consumes it.
-  const graphql = createGraphqlHandler(deps.db, deps.jwtSecret);
+  const graphql = createGraphqlHandler(deps.db, deps.jwtSecret, deps.llm ?? null);
   app.use(graphql.graphqlEndpoint, graphql);
 
   app.use(express.json());

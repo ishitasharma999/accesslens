@@ -25,6 +25,7 @@
     "user:create": "tsx src/scripts/create-user.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0",
     "@octokit/rest": "^22.0.1",
     "csv-parse": "^7.0.3",
     "drizzle-orm": "^0.45.4",

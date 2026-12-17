@@ -876,3 +876,92 @@ On success it returns the `headHash`. One thing a chain alone cannot detect is *
 - **Prevention vs detection?** Trigger (and privileges) prevent; the chain detects what prevention cannot stop.
 - **What can a hash chain not detect, and how do you fix it?** Truncation of the newest entries; anchor the head hash externally.
 - **Why write the audit row in the same transaction as the action?** Atomicity: no action without its record, no record of an action that did not happen.
+
+---
+
+## Step 11: LLM risk explanations with PII protection
+
+Goal: a reviewer can ask "why is this finding risky and what should I do?" and get a short explanation from Claude, which looks up the facts itself through tools. No name, email or GitHub login ever leaves the server, and this is enforced by code and proven by a test.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `src/llm/pseudonymize.ts` | `Pseudonymizer`: real identifiers to `USER_n` and back; `findKnownPii` |
+| `src/llm/call-model.ts` | `callModel`: the only function that talks to the model; throws `PiiLeakError` on any known PII |
+| `src/llm/explain-risk.ts` | `explainRisk(findingId)`: manual tool-use loop with `get_user_access` and `get_role_policy` |
+| `src/graphql/explain.ts` | `explainFindingRisk(findingId)` mutation |
+| `src/config.ts`, `src/server.ts`, `src/app.ts`, `src/graphql/context.ts`, `src/graphql/yoga.ts` | Optional `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`; client passed through the context |
+| `test/helpers/fake-llm.ts`, `test/llm.test.ts` | Scripted fake client and the leak tests |
+
+### How a request flows
+1. Load the finding.
+2. Build a `Pseudonymizer` from **everyone we hold data about**: roster (name, email, login), GitHub members and collaborators, app users.
+3. Send the finding with the user replaced by `USER_n` and every string redacted.
+4. The model calls tools with pseudonyms (`get_user_access({ user: "USER_3" })`). We map the pseudonym back to the real login, query the database, and redact the result before returning it.
+5. When the model finishes (`end_turn`), its text is mapped back (`USER_3` to the real login) for the human reader.
+6. An audit entry `finding.explained` records who asked, the model and which tools were called. No prompt or answer text goes into the log.
+
+### Pseudonymization (`src/llm/pseudonymize.ts`)
+- **One pseudonym per person.** Name, email and login of the same person all become `USER_3`, so the model can still connect "this account" and "this employee" without knowing who it is.
+- Name **parts** are pseudonymized too (a first name alone identifies people in a small company). Names are split on spaces and commas (`"Rao, Kavya"`).
+- Values shorter than 3 characters are skipped (too likely to match ordinary text).
+- Matching is case-insensitive and **whole word** (Unicode-aware lookarounds): `ann` is replaced, `annual` is not.
+- Longest values are replaced first, so an email is replaced whole before a name inside it could match.
+- Repo and team names are not personal data and are kept; tool results are still redacted in case someone named a repo after a person.
+
+### Defense in depth: `callModel` (`src/llm/call-model.ts`)
+Pseudonymization is the main control. But one forgotten code path (a new field added to a prompt, a debug string) would leak silently. So **every** request goes through one function that serializes it and checks it against every known value. If anything matches, it throws `PiiLeakError` **before** calling the API; the client is never invoked. Its error message never includes the matched value (error messages end up in logs).
+
+A real design decision came up while testing: the guard blocked a request because a test user was named "reviewer" and the system prompt contains the word "reviewer". People named "Will", "Mark" or "Grant" would collide with English words in the same way. The resolution:
+- The guard checks **everything we send**: system prompt, tool definitions, the finding, tool results.
+- It does **not** check the model's own previous replies (assistant turns), which are free prose and can only contain what the model already received.
+- It **fails closed**: a false positive blocks the call (the user sees `PII_BLOCKED`) rather than risking a leak. Test users now have names that cannot collide with words.
+
+### Why a manual tool-use loop
+The SDK has a beta Tool Runner that runs the loop for you. Here a manual loop is better: every request must pass through `callModel`, tool calls need pseudonym translation, and the number of turns is capped (8). The loop:
+```
+call model
+  refusal      -> MODEL_REFUSED error
+  max_tokens   -> error (answer was cut off)
+  tool_use     -> run every tool_use block, send all results back in ONE user message
+  pause_turn   -> continue
+  end_turn     -> join the text blocks, restore pseudonyms, audit, return
+```
+The assistant's **full** `content` is appended to the history each turn (it includes thinking blocks, which must be passed back unchanged).
+
+### Model and request settings
+- Model `claude-opus-5-5` (configurable with `ANTHROPIC_MODEL`).
+- Thinking is always on for this model; depth is controlled with `output_config.effort`, set explicitly to `medium`.
+- Tools use `strict: true` with `additionalProperties: false`, so tool inputs always match the schema. Inputs are still validated with zod: never trust model output blindly.
+- `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`): if a safety classifier declines, the API retries on a fallback model inside the same call. If the whole chain declines, `stop_reason` is `refusal`.
+- `max_tokens: 16000`, non-streaming (the answer is short and returned in one GraphQL response).
+
+### Tools
+- `get_user_access({ user })`: org role, teams, repo permissions, and HR role/status/end date for one pseudonym. An unknown pseudonym returns a `tool_result` with `is_error: true` so the model can recover, instead of crashing the loop.
+- `get_role_policy({ role })`: the role's allowed maximum permission, teams and org admin flag. Uses `Object.hasOwn` (same prototype-key lesson as Step 3).
+
+### GraphQL: `explainFindingRisk(findingId)`
+- A **mutation**, not a query: it costs money and writes an audit entry, and GraphQL clients may retry or prefetch queries freely.
+- Any logged-in role can call it. Without `ANTHROPIC_API_KEY` it answers `SERVICE_UNAVAILABLE`; the rest of the app works without a key.
+- `PiiLeakError` is returned as `PII_BLOCKED` (a safe, expected refusal), `AppError`s keep their codes, anything else is masked.
+
+### Tests (`test/llm.test.ts`)
+The fake client (`test/helpers/fake-llm.ts`) plays a script and **records every request** it receives.
+- **The leak test**: a full three-turn run (two tool calls, then an answer). Every recorded request is serialized and checked against every seeded name, email and login. It fails if any appears. It also checks the tool results sent back were correct, the tools were strict, the fallback was enabled, and the answer came back with the real login.
+- A second leak test plants a name and an email inside the finding's `details`, where a careless implementation would forward them; still nothing leaks.
+- Guard tests: a request with `BOB` (any case) throws and the client is never called; the error message does not contain the value; assistant prose with a name-like word passes while the same word in our content is blocked.
+- Pseudonymizer: one pseudonym per person, whole-word matching, restore.
+- Unknown pseudonym gives an error tool result; refusal gives `MODEL_REFUSED` and no audit entry; success writes `finding.explained` without personal data.
+- GraphQL: `SERVICE_UNAVAILABLE` without a key, `UNAUTHENTICATED` anonymously, the explanation for a reviewer.
+
+### Verification
+- `npm run typecheck`: passes. `npm test`: 150 of 150 pass.
+- A live call needs `ANTHROPIC_API_KEY` in `.env` (not set yet). All logic is covered by the mocked client; the live call only adds the real model's wording.
+
+### Interview angles
+- **How do you keep PII away from an LLM?** Pseudonymize with a reversible mapping, keep the mapping server-side, and enforce it with a single choke point that refuses to send anything containing known values. Test it with a recording fake client.
+- **Why both pseudonymization and a guard?** The first is the mechanism; the second catches the bug where someone bypasses it. Fail closed.
+- **What false positives did you hit and how did you decide?** Names that are common words; check only content we produce, never leak the value in errors, and block rather than risk it.
+- **Why a manual loop instead of the SDK runner?** Every request must pass the guard, tool inputs need translation, and turns are capped.
+- **How do you test LLM features deterministically?** Inject the client, script its replies, record its inputs, and assert on what was sent, not on model wording.

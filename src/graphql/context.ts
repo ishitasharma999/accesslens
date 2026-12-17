@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { verifyToken } from "../auth/jwt.js";
 import type { Db } from "../db/client.js";
 import { users, type UserRole } from "../db/schema.js";
+import type { LlmClient } from "../llm/call-model.js";
 
 export interface CurrentUser {
   id: number;
@@ -9,9 +10,15 @@ export interface CurrentUser {
   role: UserRole;
 }
 
+export interface LlmConfig {
+  client: LlmClient;
+  model: string;
+}
+
 export interface GraphQLContext {
   db: Db;
   jwtSecret: string;
+  llm: LlmConfig | null; // null = no API key configured
   user: CurrentUser | null; // null = not logged in
 }
 
@@ -35,6 +42,11 @@ export async function userFromAuthorization(header: string | null | undefined, d
 }
 
 // Runs once per GraphQL request.
-export async function buildContext(request: Request, db: Db, jwtSecret: string): Promise<GraphQLContext> {
-  return { db, jwtSecret, user: await userFromAuthorization(request.headers.get("authorization"), db, jwtSecret) };
+export async function buildContext(
+  request: Request,
+  db: Db,
+  jwtSecret: string,
+  llm: LlmConfig | null,
+): Promise<GraphQLContext> {
+  return { db, jwtSecret, llm, user: await userFromAuthorization(request.headers.get("authorization"), db, jwtSecret) };
 }

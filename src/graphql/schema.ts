@@ -9,6 +9,7 @@ import { authenticate, createUser } from "../auth/users.js";
 import { driftRuns, employees, findings, users, type DriftRule, type Severity, type UserRole } from "../db/schema.js";
 import type { GraphQLContext } from "./context.js";
 import { auditResolvers, auditTypeDefs } from "./audit.js";
+import { explainResolvers, explainTypeDefs } from "./explain.js";
 import { reviewResolvers, reviewTypeDefs } from "./reviews.js";
 
 const typeDefs = /* GraphQL */ `
@@ -146,7 +147,7 @@ const createUserInput = z.object({
 
 export const schema = createSchema<GraphQLContext>({
   // Each feature contributes its own types; "extend type Query" adds fields.
-  typeDefs: [typeDefs, reviewTypeDefs, auditTypeDefs],
+  typeDefs: [typeDefs, reviewTypeDefs, auditTypeDefs, explainTypeDefs],
   resolvers: [
     {
       // GraphQL enums are UPPER_CASE by convention; the database stores lower case.
@@ -255,6 +256,7 @@ export const schema = createSchema<GraphQLContext>({
     },
     reviewResolvers,
     auditResolvers,
+    explainResolvers,
   ],
 });
 
