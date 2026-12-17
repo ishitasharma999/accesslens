@@ -23,6 +23,8 @@ pool.on("error", (err) => {
 export const db = drizzle(pool, { schema });
 // The query API, whether it runs on the pool or on one borrowed connection.
 export type Db = NodePgDatabase<typeof schema>;
+// The object a transaction callback receives: same query API, one connection.
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 // Cheapest possible query: proves we can reach Postgres and run SQL.
 export async function pingDb(): Promise<void> {

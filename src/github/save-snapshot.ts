@@ -1,3 +1,4 @@
+import { appendAudit } from "../audit/log.js";
 import type { Db } from "../db/client.js";
 import { githubMembers, githubRepoPermissions, githubTeamMemberships } from "../db/schema.js";
 import type { GithubSnapshot } from "./snapshot.js";
@@ -27,6 +28,17 @@ export async function saveSnapshot(db: Db, snapshot: GithubSnapshot): Promise<Sy
     if (snapshot.repoPermissions.length > 0) {
       await tx.insert(githubRepoPermissions).values(snapshot.repoPermissions);
     }
+    await appendAudit(tx, {
+      actor: "system:github-sync",
+      action: "github.synced",
+      entityType: "github_snapshot",
+      entityId: "org",
+      data: {
+        members: snapshot.members.length,
+        teamMemberships: snapshot.teamMemberships.length,
+        repoPermissions: snapshot.repoPermissions.length,
+      },
+    });
   });
 
   return {

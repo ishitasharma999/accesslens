@@ -4,9 +4,11 @@ import { createSchema } from "graphql-yoga";
 import { z } from "zod";
 import { requireRole } from "../auth/guards.js";
 import { signToken } from "../auth/jwt.js";
+import { recordAudit } from "../audit/log.js";
 import { authenticate, createUser } from "../auth/users.js";
 import { driftRuns, employees, findings, users, type DriftRule, type Severity, type UserRole } from "../db/schema.js";
 import type { GraphQLContext } from "./context.js";
+import { auditResolvers, auditTypeDefs } from "./audit.js";
 import { reviewResolvers, reviewTypeDefs } from "./reviews.js";
 
 const typeDefs = /* GraphQL */ `
@@ -144,7 +146,7 @@ const createUserInput = z.object({
 
 export const schema = createSchema<GraphQLContext>({
   // Each feature contributes its own types; "extend type Query" adds fields.
-  typeDefs: [typeDefs, reviewTypeDefs],
+  typeDefs: [typeDefs, reviewTypeDefs, auditTypeDefs],
   resolvers: [
     {
       // GraphQL enums are UPPER_CASE by convention; the database stores lower case.
@@ -213,14 +215,27 @@ export const schema = createSchema<GraphQLContext>({
         login: async (_parent, args: { email: string; password: string }, ctx) => {
           const user = await authenticate(ctx.db, args.email, args.password);
           if (!user) {
+            // Failed logins are recorded: repeated failures are a brute-force signal.
+            await recordAudit(ctx.db, {
+              actor: "anonymous",
+              action: "auth.login_failed",
+              entityType: "user",
+              entityId: args.email.trim().toLowerCase(),
+            });
             // Same message for "no such email" and "wrong password".
             throw new GraphQLError("Invalid email or password", { extensions: { code: "UNAUTHENTICATED" } });
           }
+          await recordAudit(ctx.db, {
+            actor: `user:${user.id}`,
+            action: "auth.login_succeeded",
+            entityType: "user",
+            entityId: String(user.id),
+          });
           return { token: await signToken(user.id, ctx.jwtSecret), user: toUser(user) };
         },
 
         createUser: async (_parent, args: { input: unknown }, ctx) => {
-          requireRole(ctx, ROLES.manageUsers);
+          const admin = requireRole(ctx, ROLES.manageUsers);
           const parsed = createUserInput.safeParse(args.input);
           if (!parsed.success) {
             throw new GraphQLError(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), {
@@ -234,11 +249,12 @@ export const schema = createSchema<GraphQLContext>({
           if (existing) {
             throw new GraphQLError("A user with this email already exists", { extensions: { code: "BAD_USER_INPUT" } });
           }
-          return toUser(await createUser(ctx.db, parsed.data));
+          return toUser(await createUser(ctx.db, parsed.data, `user:${admin.id}`));
         },
       },
     },
     reviewResolvers,
+    auditResolvers,
   ],
 });
 

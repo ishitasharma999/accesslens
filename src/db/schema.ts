@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { Permission } from "../policy/permissions.js";
-import { bigint, check, date, index, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, unique } from "drizzle-orm/pg-core";
+import { bigint, bigserial, check, date, index, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, unique } from "drizzle-orm/pg-core";
 
 // ---------- HR roster (imported from CSV in step 3) ----------
 
@@ -208,3 +208,20 @@ export const reviewItems = pgTable(
     ),
   ],
 );
+
+// ---------- Tamper-evident audit log (step 10) ----------
+
+// Append-only. Each row's hash covers the previous row's hash plus this row's
+// content, so changing or deleting any row breaks every hash after it.
+export const auditLog = pgTable("audit_log", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+  actor: text("actor").notNull(), // "user:12", "system:scheduler", "system:cli"
+  action: text("action").notNull(), // "review.decided", "campaign.created", ...
+  entityType: text("entity_type").notNull(),
+  entityId: text("entity_id").notNull(),
+  data: jsonb("data").notNull().$type<Record<string, unknown>>(),
+  // Unique: two rows can never point at the same predecessor, so the chain cannot fork.
+  prevHash: text("prev_hash").notNull().unique(),
+  hash: text("hash").notNull().unique(),
+});

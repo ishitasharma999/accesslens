@@ -10,6 +10,7 @@ import {
   users,
   type ReviewDecision,
 } from "../db/schema.js";
+import { appendAudit } from "../audit/log.js";
 import { AppError } from "../lib/errors.js";
 
 export const MIN_JUSTIFICATION_LENGTH = 10;
@@ -76,6 +77,14 @@ export async function createCampaign(
       }),
     );
 
+    await appendAudit(tx, {
+      actor: `user:${input.createdBy}`,
+      action: "campaign.created",
+      entityType: "campaign",
+      entityId: String(campaign!.id),
+      data: { name, items: grants.length, reviewerIds },
+    });
+
     return { campaignId: campaign!.id, items: grants.length };
   });
 }
@@ -92,19 +101,39 @@ export async function decideItem(
   }
 
   // One conditional UPDATE: all the rules are in the WHERE clause, so two
-  // simultaneous decisions on the same item cannot both succeed.
-  const [updated] = await db
-    .update(reviewItems)
-    .set({ decision: input.decision, justification, decidedAt: sql`now()` })
-    .where(
-      and(
-        eq(reviewItems.id, input.itemId),
-        eq(reviewItems.reviewerId, input.userId),
-        isNull(reviewItems.decision),
-        sql`exists (select 1 from ${reviewCampaigns} where ${reviewCampaigns.id} = ${reviewItems.campaignId} and ${reviewCampaigns.status} = 'open')`,
-      ),
-    )
-    .returning();
+  // simultaneous decisions on the same item cannot both succeed. The audit
+  // entry is written in the same transaction: no decision without its record.
+  const updated = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(reviewItems)
+      .set({ decision: input.decision, justification, decidedAt: sql`now()` })
+      .where(
+        and(
+          eq(reviewItems.id, input.itemId),
+          eq(reviewItems.reviewerId, input.userId),
+          isNull(reviewItems.decision),
+          sql`exists (select 1 from ${reviewCampaigns} where ${reviewCampaigns.id} = ${reviewItems.campaignId} and ${reviewCampaigns.status} = 'open')`,
+        ),
+      )
+      .returning();
+    if (row) {
+      await appendAudit(tx, {
+        actor: `user:${input.userId}`,
+        action: "review.decided",
+        entityType: "review_item",
+        entityId: String(row.id),
+        data: {
+          campaignId: row.campaignId,
+          login: row.login,
+          resource: row.resource,
+          access: row.access,
+          decision: row.decision,
+          justification: row.justification,
+        },
+      });
+    }
+    return row;
+  });
   if (updated) return updated;
 
   // Nothing was updated: find out which rule failed, for a useful error.
@@ -120,22 +149,34 @@ export async function decideItem(
 }
 
 // Move an undecided item to another reviewer (admin only, checked by the caller).
-export async function reassignItem(db: Db, input: { itemId: number; reviewerId: number }) {
+export async function reassignItem(db: Db, input: { itemId: number; reviewerId: number; actorId: number }) {
   const [reviewer] = await db.select({ role: users.role }).from(users).where(eq(users.id, input.reviewerId));
   if (!reviewer || (reviewer.role !== "reviewer" && reviewer.role !== "admin")) {
     throw new AppError("The new reviewer must be a reviewer or admin user", "BAD_USER_INPUT");
   }
-  const [updated] = await db
-    .update(reviewItems)
-    .set({ reviewerId: input.reviewerId })
-    .where(and(eq(reviewItems.id, input.itemId), isNull(reviewItems.decision)))
-    .returning();
-  if (!updated) throw new AppError("Item not found or already decided", "CONFLICT");
-  return updated;
+  return db.transaction(async (tx) => {
+    // Lock the item so the "from" reviewer we record is the one we replace.
+    const [before] = await tx.select().from(reviewItems).where(eq(reviewItems.id, input.itemId)).for("update");
+    if (!before || before.decision !== null) throw new AppError("Item not found or already decided", "CONFLICT");
+
+    const [updated] = await tx
+      .update(reviewItems)
+      .set({ reviewerId: input.reviewerId })
+      .where(eq(reviewItems.id, input.itemId))
+      .returning();
+    await appendAudit(tx, {
+      actor: `user:${input.actorId}`,
+      action: "review.reassigned",
+      entityType: "review_item",
+      entityId: String(input.itemId),
+      data: { fromReviewerId: before.reviewerId, toReviewerId: input.reviewerId },
+    });
+    return updated!;
+  });
 }
 
 // Close a campaign. Every item must be decided first: a review with gaps is not evidence.
-export async function closeCampaign(db: Db, campaignId: number) {
+export async function closeCampaign(db: Db, campaignId: number, actorId: number) {
   return db.transaction(async (tx) => {
     // FOR UPDATE locks the campaign row, so no decision can sneak in while we check.
     const [campaign] = await tx.select().from(reviewCampaigns).where(eq(reviewCampaigns.id, campaignId)).for("update");
@@ -155,6 +196,20 @@ export async function closeCampaign(db: Db, campaignId: number) {
       .set({ status: "closed", closedAt: sql`now()` })
       .where(eq(reviewCampaigns.id, campaignId))
       .returning();
+    const [counts] = await tx
+      .select({
+        approved: sql<number>`count(*) filter (where ${reviewItems.decision} = 'approve')::int`,
+        revoked: sql<number>`count(*) filter (where ${reviewItems.decision} = 'revoke')::int`,
+      })
+      .from(reviewItems)
+      .where(eq(reviewItems.campaignId, campaignId));
+    await appendAudit(tx, {
+      actor: `user:${actorId}`,
+      action: "campaign.closed",
+      entityType: "campaign",
+      entityId: String(campaignId),
+      data: { name: campaign.name, ...counts },
+    });
     return closed!;
   });
 }

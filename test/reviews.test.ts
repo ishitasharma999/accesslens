@@ -209,3 +209,24 @@ describe("visibility and closing", () => {
     expect(now.errors).toBeUndefined();
   });
 });
+
+describe("review audit trail", () => {
+  it("campaign creation, each decision and closing are in the audit log, and the chain is valid", async () => {
+    const { auditLog } = await import("../src/db/schema.js");
+    const { verifyAuditChain } = await import("../src/audit/log.js");
+    const { data } = await newCampaign([rev1]);
+    const items = (await gql(app, MY_ITEMS, {}, rev1.token)).data.myReviewItems;
+    for (const item of items) {
+      await gql(app, DECIDE, { itemId: item.id, decision: "APPROVE", justification: "Reviewed and still needed" }, rev1.token);
+    }
+    await gql(app, `mutation ($id: ID!) { closeCampaign(id: $id) { status } }`, { id: data.createCampaign.id }, admin.token);
+
+    const entries = await db.select().from(auditLog);
+    const actions = entries.map((e) => e.action).filter((a) => a.startsWith("campaign.") || a.startsWith("review."));
+    expect(actions).toEqual(["campaign.created", ...items.map(() => "review.decided"), "campaign.closed"]);
+    const decided = entries.find((e) => e.action === "review.decided");
+    expect(decided).toMatchObject({ actor: `user:${rev1.user.id}` });
+    expect(decided?.data).toMatchObject({ decision: "approve", justification: "Reviewed and still needed" });
+    expect(await verifyAuditChain(db)).toMatchObject({ valid: true });
+  });
+});

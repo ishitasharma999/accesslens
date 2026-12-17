@@ -1,4 +1,5 @@
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
+import { createAuditRouter } from "./audit/router.js";
 import type { Db } from "./db/client.js";
 import { createGraphqlHandler } from "./graphql/yoga.js";
 import type { GithubTarget } from "./webhooks/handle-event.js";
@@ -44,6 +45,8 @@ export function createApp(deps: AppDeps): Express {
   app.use(graphql.graphqlEndpoint, graphql);
 
   app.use(express.json());
+
+  app.use("/audit", createAuditRouter(deps.db, deps.jwtSecret));
 
   // Liveness and readiness in one: 200 only if the database answers.
   // Render stops routing traffic to an instance that returns 503.

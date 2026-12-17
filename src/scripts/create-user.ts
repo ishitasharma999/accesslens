@@ -22,7 +22,7 @@ try {
     process.exitCode = 1;
   } else {
     const password = randomBytes(18).toString("base64url");
-    const user = await createUser(db, { email, name, password, role: role as UserRole });
+    const user = await createUser(db, { email, name, password, role: role as UserRole }, "system:cli");
     console.log(`Created ${user.role} ${user.email} (id ${user.id})`);
     console.log(`Password (shown once, store it somewhere safe): ${password}`);
   }

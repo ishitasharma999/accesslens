@@ -777,3 +777,102 @@ Snapshot size and content, one reviewer per login, HR data copied, frozen after 
 - **Why snapshot instead of referencing live data?** Reviews are evidence of a point in time; live data changes.
 - **Why are decisions final and justified, enforced in the database?** Integrity of the audit trail must not depend on every code path being correct.
 - **How do you keep business logic independent of the API layer?** Domain errors with codes, converted at the edge.
+
+---
+
+## Step 10: Hash-chained audit log, verify endpoint and tamper test
+
+Goal: an audit log an auditor can trust. Entries cannot be changed through normal means, and if someone with database owner rights changes, deletes or reorders entries anyway, verification pinpoints the first broken entry.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `src/db/schema.ts`, `drizzle/0007_audit_log.sql` | `audit_log` table |
+| `drizzle/0008_audit_log_append_only.sql` | Trigger that rejects UPDATE and DELETE |
+| `src/audit/canonical.ts` | Canonical JSON (sorted keys, no whitespace) |
+| `src/audit/log.ts` | `appendAudit` (advisory lock, hash), `recordAudit`, `verifyAuditChain` |
+| `src/audit/router.ts` | `GET /audit/verify` (admin, auditor) |
+| `src/graphql/audit.ts` | `auditLog` (paged) and `verifyAuditLog` queries |
+| `src/graphql/context.ts` | `userFromAuthorization()` shared by GraphQL and REST |
+| `src/reviews/service.ts`, `src/auth/users.ts`, `src/graphql/schema.ts`, `src/drift/run.ts`, `src/roster/import.ts`, `src/github/save-snapshot.ts` | Write audit entries |
+| `test/audit.test.ts` (+ a test in `reviews.test.ts`) | Tests |
+
+### The chain
+Each row stores `prev_hash` (the previous row's hash) and its own `hash`:
+```
+hash = sha256(prev_hash + canonicalJson({ occurredAt, actor, action, entityType, entityId, data }))
+```
+The first row's `prev_hash` is 64 zeros (the genesis value). Because each hash covers the previous hash, every entry commits to the **entire history before it**:
+- **Edit** a row: its recomputed hash no longer matches its stored `hash`.
+- **Edit and re-hash** it (an attacker who knows the scheme): its hash changes, so the **next** row's `prev_hash` no longer matches. To hide it, they would have to rewrite every later row too.
+- **Delete** or **insert** a row: the next row's `prev_hash` points at something that is not the previous row.
+
+The `id` is not hashed; the order is defined by the chain itself. `occurredAt` is hashed, so timestamps cannot be backdated.
+
+### Canonical JSON (`src/audit/canonical.ts`)
+Hashing needs exactly the same bytes when writing and when verifying. Two traps:
+1. `JSON.stringify` keeps keys in insertion order, so `{a,b}` and `{b,a}` hash differently.
+2. Postgres `jsonb` **reorders keys** when storing (and removes whitespace). Data read back is the same object but its keys come out in another order.
+
+Canonical JSON sorts keys at every level and uses no whitespace, so the original object and the round-tripped one produce the same string. `occurredAt` is created in the app with millisecond precision (what a JS `Date` holds), so the value read back from `timestamptz` is identical too.
+
+### Writing: one advisory lock so the chain never forks (`appendAudit`)
+Appending is "read the last hash, compute, insert". Two transactions doing this at the same time would both read the same last hash and both insert after it: a **fork**. So `appendAudit` first takes `pg_advisory_xact_lock(...)`:
+- a **transaction-level** advisory lock: released automatically at commit or rollback;
+- held until commit, so the next writer reads our row as the last one; ids are assigned in lock order, so id order equals chain order.
+
+Belt and braces: `prev_hash` has a **unique constraint**, so even code that skipped the lock could not create two rows with the same predecessor. A test runs 20 appends concurrently and verifies a single valid chain.
+
+Trade-off: audited writes are serialized. For this workload (human decisions, hourly jobs) that is negligible; at very high volume you would batch or shard chains.
+
+### Same transaction as the action
+`appendAudit(tx, ...)` must be called with the caller's transaction. The decision and its audit record commit together or not at all: there is never a decision without a record, or a record of something that rolled back. What is recorded:
+
+| Action | Actor | Where |
+| --- | --- | --- |
+| `user.created` | `user:<admin id>` or `system:cli` | `createUser` |
+| `auth.login_succeeded` / `auth.login_failed` | user or `anonymous` | `login` mutation |
+| `campaign.created`, `review.decided`, `review.reassigned`, `campaign.closed` | `user:<id>` | review service |
+| `drift.completed` | `system:drift` | drift run transaction |
+| `roster.imported` | `system:cli` | roster import transaction |
+| `github.synced` | `system:github-sync` | full sync transaction |
+
+`review.decided` stores the decision **and the justification**. `user.created` stores email and role, never the password hash (tested).
+
+A design tension worth naming: an append-only log keeps personal data (like the email in a failed login) forever, which can conflict with deletion requests under privacy laws. Common answers are storing only identifiers or keyed hashes of personal fields, and keeping the mapping elsewhere where it can be deleted.
+
+### Append-only in the database (`0008_audit_log_append_only.sql`)
+A `BEFORE UPDATE OR DELETE` trigger raises `audit_log is append-only`. This stops bugs, scripts and careless SQL regardless of which code path is used. It is a **prevention** layer; the hash chain is the **detection** layer for someone who can bypass prevention (a database owner can disable triggers). Production hardening would also give the app's database role only `INSERT` and `SELECT` on this table. (TRUNCATE is not blocked so tests can reset the table.)
+
+### Verifying (`verifyAuditChain`)
+Walks the log in id order and, for each row, checks `prev_hash` equals the previous row's hash and recomputes the row's hash. The first failure returns `{ valid: false, firstBrokenId, reason, checked }`. It reads in pages of 1000 using **keyset pagination** (`WHERE id > last ORDER BY id LIMIT 1000`), which stays fast at any depth, unlike `OFFSET` which scans everything it skips. Memory stays flat.
+
+On success it returns the `headHash`. One thing a chain alone cannot detect is **deleting the newest rows** (the remaining chain is still consistent). The fix is anchoring: periodically record the head hash somewhere outside this database (a ticket, a log service, an email); a later head that does not extend the recorded one proves truncation.
+
+### Endpoints
+- `GET /audit/verify` (REST, as specified): Bearer token, admin or auditor only (401/403 otherwise). Returns `200` with the result either way: the check worked; `valid` says whether the log is intact.
+- GraphQL `verifyAuditLog` and `auditLog(limit, beforeId)` (newest first, keyset paging) for admins and auditors.
+- `userFromAuthorization()` was extracted from the GraphQL context so REST and GraphQL authenticate identically.
+
+### Tests (`test/audit.test.ts`)
+- Canonical JSON: sorted at every level, insertion order irrelevant, undefined dropped.
+- Chain links to genesis and each previous hash; empty log valid; verification across pages; 20 concurrent writers produce one valid chain.
+- Trigger blocks UPDATE and DELETE.
+- **Tamper tests with raw SQL** (trigger disabled first, like a database owner would): an edited `data` field is reported at exactly that id; a backdated timestamp is detected; a deleted row is reported at the next id; an edited row **with a correctly recomputed hash** is reported at the next id.
+- Logins, failed logins and user creation are recorded and the chain verifies; no password hash in entries.
+- `/audit/verify`: 401 without token, 403 for reviewers, valid then `firstBrokenId: 2` after tampering.
+- GraphQL paging and verification; reviewers forbidden.
+- In `reviews.test.ts`: campaign creation, every decision (with actor and justification) and closing are logged in order and the chain verifies.
+
+### Verification
+- `npm run typecheck`: passes. `npm test`: 137 of 137 pass.
+- Manual: on the running server, `GET /audit/verify` with the admin token returned `{"valid":true,...}`; without a token, 401.
+
+### Interview angles
+- **How does a hash chain make a log tamper-evident?** Each hash covers the previous hash, so any change breaks every later link; you would have to rewrite the rest of history.
+- **Why canonical JSON?** Hashes need byte-identical input; jsonb and JS key order differ.
+- **How do you stop concurrent appends from forking?** A transaction-scoped advisory lock serializes writers, and a unique `prev_hash` makes a fork impossible at the schema level.
+- **Prevention vs detection?** Trigger (and privileges) prevent; the chain detects what prevention cannot stop.
+- **What can a hash chain not detect, and how do you fix it?** Truncation of the newest entries; anchor the head hash externally.
+- **Why write the audit row in the same transaction as the action?** Atomicity: no action without its record, no record of an action that did not happen.

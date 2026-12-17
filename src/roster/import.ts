@@ -1,4 +1,5 @@
 import { inArray, notInArray, sql } from "drizzle-orm";
+import { appendAudit } from "../audit/log.js";
 import type { Db } from "../db/client.js";
 import { employees } from "../db/schema.js";
 import type { RosterRow } from "./parse.js";
@@ -12,7 +13,7 @@ export interface ImportSummary {
 // The CSV is the full HR roster, so the table is made to match it exactly:
 // new emails are inserted, known emails updated, emails missing from the file removed.
 // Everything happens in one transaction: either the whole roster is applied or none of it.
-export async function importRoster(db: Db, rows: RosterRow[]): Promise<ImportSummary> {
+export async function importRoster(db: Db, rows: RosterRow[], actor = "system:cli"): Promise<ImportSummary> {
   return db.transaction(async (tx) => {
     const emails = rows.map((r) => r.email);
 
@@ -48,10 +49,12 @@ export async function importRoster(db: Db, rows: RosterRow[]): Promise<ImportSum
         });
     }
 
-    return {
+    const summary = {
       inserted: rows.length - existingEmails.size,
       updated: existingEmails.size,
       removed: removed.length,
     };
+    await appendAudit(tx, { actor, action: "roster.imported", entityType: "roster", entityId: "hr", data: summary });
+    return summary;
   });
 }

@@ -4,6 +4,7 @@ import type pg from "pg";
 import type { Db } from "../db/client.js";
 import * as schema from "../db/schema.js";
 import { driftRuns } from "../db/schema.js";
+import { appendAudit } from "../audit/log.js";
 import { retry, type RetryConfig } from "../lib/retry.js";
 import type { RolesPolicy } from "../policy/roles.js";
 import { evaluateDrift } from "./rules.js";
@@ -79,7 +80,15 @@ async function runLocked(db: Db, options: RunDriftOptions): Promise<DriftRunResu
         return db.transaction(async (tx) => {
           const inputs = await loadDriftInputs(tx);
           const found = evaluateDrift(inputs, options.policy, today);
-          return applyFindings(tx, found);
+          const summary = await applyFindings(tx, found);
+          await appendAudit(tx, {
+            actor: "system:drift",
+            action: "drift.completed",
+            entityType: "drift_run",
+            entityId: options.runKey,
+            data: summary,
+          });
+          return summary;
         });
       },
       {

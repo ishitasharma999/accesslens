@@ -190,18 +190,19 @@ export const reviewResolvers = {
 
     reassignReviewItem: (_p: unknown, args: { itemId: string; reviewerId: string }, ctx: GraphQLContext) =>
       run(async () => {
-        requireRole(ctx, [...ROLES.manageCampaigns]);
+        const user = requireRole(ctx, [...ROLES.manageCampaigns]);
         const item = await reassignItem(ctx.db, {
           itemId: parseId(args.itemId, "item"),
           reviewerId: parseId(args.reviewerId, "reviewer"),
+          actorId: user.id,
         });
         return toItem(item);
       }),
 
     closeCampaign: (_p: unknown, args: { id: string }, ctx: GraphQLContext) =>
       run(async () => {
-        requireRole(ctx, [...ROLES.manageCampaigns]);
-        return toCampaign(await closeCampaign(ctx.db, parseId(args.id, "campaign")));
+        const user = requireRole(ctx, [...ROLES.manageCampaigns]);
+        return toCampaign(await closeCampaign(ctx.db, parseId(args.id, "campaign"), user.id));
       }),
   },
 };

@@ -1,10 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import type { Db } from "../db/client.js";
+import type { Tx } from "../db/client.js";
 import { employees, findings, githubMembers, githubRepoPermissions, githubTeamMemberships } from "../db/schema.js";
 import type { DriftFinding, DriftInputs } from "./rules.js";
-
-// The transaction object has the same query API as Db.
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 export async function loadDriftInputs(tx: Tx): Promise<DriftInputs> {
   return {
