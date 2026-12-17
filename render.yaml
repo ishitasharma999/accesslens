@@ -1,0 +1,38 @@
+# Render Blueprint: the service defined as code. Secrets are not in this file:
+# "sync: false" values are set in the Render dashboard or API, and
+# "generateValue: true" makes Render create a random value once.
+services:
+  - type: web
+    name: accesslens
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    # Dev dependencies (TypeScript) are needed to build, so include them explicitly.
+    buildCommand: npm ci --include=dev && npm run build
+    # Apply pending migrations, then start. If a migration fails, the new
+    # version never starts and the previous one keeps serving.
+    startCommand: npm run start:prod
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      # Neon DIRECT connection string (not the "-pooler" host): session-level
+      # advisory locks used by the drift scheduler need a real session.
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: GITHUB_ORG
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: DRIFT_INTERVAL_MINUTES
+        value: "60"

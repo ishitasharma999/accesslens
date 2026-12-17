@@ -22,7 +22,8 @@
     "roster:import": "tsx src/scripts/import-roster.ts",
     "github:sync": "tsx src/scripts/github-sync.ts",
     "drift:run": "tsx src/scripts/drift-run.ts",
-    "user:create": "tsx src/scripts/create-user.ts"
+    "user:create": "tsx src/scripts/create-user.ts",
+    "start:prod": "node dist/scripts/migrate.js && node dist/server.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",

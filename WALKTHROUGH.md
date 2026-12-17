@@ -1004,3 +1004,48 @@ Goal: every push and pull request is checked automatically on a clean machine ag
 - **Why `npm ci`?** Reproducible installs from the lockfile; fails on drift.
 - **How do you keep CI secure?** Read-only token, no production secrets in CI, throwaway credentials for throwaway services.
 - **How do you avoid flaky CI?** Health-checked services, deterministic tests (fake clocks, fake GitHub, fake LLM), isolated test database, no network calls to third parties.
+
+---
+
+## Step 13: Deploy (Render + Neon)
+
+Status: everything that can be prepared and tested without accounts is done. The live deploy runs once the Neon and Render API keys are in `.env`; this section will be extended with the live URL and the steps taken.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `render.yaml` | Render Blueprint: the web service as code |
+| `package.json` | `start:prod`: run migrations, then start the server |
+
+### `render.yaml`
+- `runtime: node`, `plan: free`, deploys `main` automatically (`autoDeploy`), so a push that passed CI goes live.
+- `buildCommand: npm ci --include=dev && npm run build`. With `NODE_ENV=production`, npm skips dev dependencies, but TypeScript is one and is needed to build; `--include=dev` keeps it for the build step only. The running app uses plain `node` on compiled JS.
+- `startCommand: npm run start:prod` = `node dist/scripts/migrate.js && node dist/server.js`. Migrations run before the new version starts. If one fails, the new version never starts and Render keeps the old one serving. Because every migration is backward compatible (Step 6), the old version keeps working on the migrated schema during the switch.
+- `healthCheckPath: /healthz`: Render only routes traffic to the new instance after `/healthz` returns 200, which (Step 2) requires the database to answer. A deploy with a wrong `DATABASE_URL` never receives traffic.
+- Secrets are not in the file. `sync: false` means "set in the dashboard or API"; `JWT_SECRET` uses `generateValue: true`, so Render creates a random secret that nobody ever sees or copies.
+- `NODE_VERSION: 22` pins the runtime to the same major as `.nvmrc` and CI.
+
+### Neon: the direct connection string, not the pooled one
+Neon offers two hosts: a pooled one (`...-pooler...`, PgBouncer in **transaction** mode) and a direct one. In transaction pooling, each transaction may run on a different server connection, so **session-level** state does not survive between statements. The drift run (Step 5) holds a session-level advisory lock across several transactions on one connection; through a transaction pooler the unlock could run on a different backend than the lock. The audit log uses a transaction-level lock (safe either way). So `DATABASE_URL` must be Neon's **direct** connection string. With 10 pooled connections in the app (`pg.Pool`, `max: 10`) this is well within Neon's limits. Neon requires TLS; the connection string carries `sslmode=require`, which `pg` honors.
+
+### Free tier behavior and the scheduler
+Render's free web services sleep after about 15 minutes without traffic. While asleep, the in-process scheduler does not run. That is acceptable by design:
+- On wake-up the scheduler ticks immediately, computes the current window's `run_key`, and runs if that window has not succeeded yet (Step 5), so it catches up on the next request.
+- GitHub webhooks are HTTP requests, so they wake the service.
+- The full sync remains the source of truth for anything missed while asleep.
+On a paid instance (always on) or with several instances, nothing changes: advisory lock and run keys already handle concurrency.
+
+### Production mode checks done locally
+`npm run build`, then `npm run start:prod` with `NODE_ENV=production` against a brand-new empty database:
+- migrations applied from zero (`Migrations applied (production database)`),
+- `/healthz` returned `{"status":"ok","db":"ok"}`,
+- GraphiQL served on `GET /graphql` (enabled in production on purpose),
+- an anonymous `findings` query returned `UNAUTHENTICATED`.
+
+### Remaining once keys are available
+1. Create the Neon project and database through the Neon API; take the direct connection string.
+2. Create the Render web service from the repo through the Render API with the env vars above.
+3. Wait for the deploy and check `/healthz` on the public URL.
+4. Create the first admin (`npm run user:create`) against the production database.
+5. Register the GitHub org webhook (`member`, `membership`, `organization`, `repository`, `team_add` events) pointing at `https://<service>/webhooks/github` with the webhook secret.
