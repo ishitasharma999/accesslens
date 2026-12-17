@@ -67,6 +67,9 @@ export const githubRepoPermissions = pgTable(
 export const DRIFT_RULES = ["ORPHANED_ACCOUNT", "UNMAPPED_ACCOUNT", "PRIVILEGE_CREEP", "STALE_ADMIN"] as const;
 export type DriftRule = (typeof DRIFT_RULES)[number];
 
+export const SEVERITIES = ["low", "medium", "high", "critical"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
 // One row per problem. The same problem found again updates the same row
 // (unique on rule + login + resource) instead of creating duplicates.
 export const findings = pgTable(
@@ -78,6 +81,8 @@ export const findings = pgTable(
     resource: text("resource").notNull(), // "org", "org-admin", "repo:<name>" or "team:<slug>"
     details: jsonb("details").notNull().$type<Record<string, unknown>>(),
     status: text("status").notNull().default("open"), // 'open' | 'resolved'
+    // Added in step 6 with a default, so rows and code from before still work.
+    severity: text("severity").notNull().default("medium").$type<Severity>(),
     firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
@@ -85,6 +90,7 @@ export const findings = pgTable(
   (t) => [
     unique("findings_rule_login_resource_unique").on(t.rule, t.login, t.resource),
     check("findings_status_check", sql`${t.status} in ('open', 'resolved')`),
+    check("findings_severity_check", sql`${t.severity} in ('low', 'medium', 'high', 'critical')`),
     check(
       "findings_rule_check",
       sql`${t.rule} in ('ORPHANED_ACCOUNT', 'UNMAPPED_ACCOUNT', 'PRIVILEGE_CREEP', 'STALE_ADMIN')`,

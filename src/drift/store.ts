@@ -49,10 +49,18 @@ export async function applyFindings(tx: Tx, found: DriftFinding[]): Promise<Drif
     // keeps one row and its first_seen_at, however many runs see it.
     await tx
       .insert(findings)
-      .values(found.map((f) => ({ rule: f.rule, login: f.login, resource: f.resource, details: f.details })))
+      .values(
+        found.map((f) => ({ rule: f.rule, login: f.login, resource: f.resource, severity: f.severity, details: f.details })),
+      )
       .onConflictDoUpdate({
         target: [findings.rule, findings.login, findings.resource],
-        set: { details: sql`excluded.details`, lastSeenAt: sql`now()`, status: "open", resolvedAt: null },
+        set: {
+          details: sql`excluded.details`,
+          severity: sql`excluded.severity`,
+          lastSeenAt: sql`now()`,
+          status: "open",
+          resolvedAt: null,
+        },
       });
   }
 

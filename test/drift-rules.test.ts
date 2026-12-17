@@ -101,12 +101,14 @@ describe("evaluateDrift", () => {
         rule: "PRIVILEGE_CREEP",
         login: "ann",
         resource: "repo:api",
+        severity: "high",
         details: { role: "engineer", actual: "admin", allowed: "write" },
       },
       {
         rule: "PRIVILEGE_CREEP",
         login: "ann",
         resource: "team:leads",
+        severity: "medium",
         details: { role: "engineer", team: "leads", allowedTeams: ["engineering"] },
       },
     ]);
@@ -131,5 +133,31 @@ describe("evaluateDrift", () => {
     expect(() =>
       evaluateDrift(inputs({ employees: [employee("ann", "astronaut")], members: [{ login: "ann", orgRole: "member" }] }), policy, TODAY),
     ).toThrow(/astronaut/);
+  });
+});
+
+describe("severity", () => {
+  it("rates each finding by risk", () => {
+    const result = evaluateDrift(
+      inputs({
+        employees: [employee("gone", "engineer", "terminated", "2026-11-30"), employee("ann")],
+        members: [
+          { login: "gone", orgRole: "member" },
+          { login: "ann", orgRole: "admin" },
+          { login: "ghost-admin", orgRole: "admin" },
+          { login: "ghost", orgRole: "member" },
+        ],
+        repoPermissions: [{ repo: "web", login: "ann", permission: "maintain" }],
+      }),
+      policy,
+      TODAY,
+    );
+    expect(result.map((f) => `${f.rule} ${f.login} ${f.severity}`)).toEqual([
+      "PRIVILEGE_CREEP ann medium",
+      "STALE_ADMIN ann high",
+      "UNMAPPED_ACCOUNT ghost high",
+      "UNMAPPED_ACCOUNT ghost-admin critical",
+      "ORPHANED_ACCOUNT gone critical",
+    ]);
   });
 });

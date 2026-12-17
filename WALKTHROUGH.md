@@ -450,3 +450,77 @@ The order matters: **lock first, then check the key.** Checking the key without 
 - **Why lock before checking the run key?** Check-then-act without the lock is a race.
 - **How do you avoid duplicate findings?** A unique constraint on the finding's identity plus `ON CONFLICT DO UPDATE`.
 - **Why keep resolved findings?** Audit evidence: when it was found, when it was fixed, whether it came back.
+
+---
+
+## Step 6: Backward-compatible migration (findings.severity)
+
+Goal: add `findings.severity NOT NULL DEFAULT 'medium'` in a way that never breaks the running app, using the expand/contract pattern.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `src/db/schema.ts` | `severity` column, `SEVERITIES`, CHECK constraint |
+| `drizzle/0002_add_findings_severity.sql` | Expand: add column with default, constraint `NOT VALID` |
+| `drizzle/0003_validate_findings_severity.sql` | Later release: `VALIDATE CONSTRAINT` |
+| `src/drift/rules.ts`, `src/drift/store.ts` | Each finding gets a severity; upsert writes it |
+| `src/db/migrate.ts` | `runMigrations(url, folder)` so a test can apply a subset |
+| `test/migration-severity.test.ts` | Proves compatibility on a database with existing data |
+
+### The problem
+In production, a deploy is not instant. Migrations run, then new app instances start while old ones are still serving traffic (Render does this for zero-downtime deploys). For a while **old code runs against the new schema**. And if the deploy is rolled back, old code runs against the new schema indefinitely. So every migration must work with the previous version of the code.
+
+### Expand/contract
+Change the schema in steps that are each compatible with both the code before and after:
+1. **Expand**: add the new thing in a way old code does not notice.
+2. **Migrate code**: deploy code that uses it.
+3. **Contract**: once no old code is left, remove or tighten what is no longer needed.
+
+### `0002_add_findings_severity.sql` (expand)
+```sql
+ALTER TABLE "findings" ADD COLUMN "severity" text DEFAULT 'medium' NOT NULL;
+ALTER TABLE "findings" ADD CONSTRAINT "findings_severity_check" CHECK (...) NOT VALID;
+```
+- **Why the default makes `NOT NULL` safe**: old code inserts findings without mentioning `severity`. Without a default those inserts would fail with a NOT NULL violation the moment the migration ran. With the default, they get `'medium'`.
+- **Why it is fast**: since Postgres 11, adding a column with a **constant** default does not rewrite the table. Postgres stores the default in the catalog and returns it for old rows. The `ALTER` takes a brief exclusive lock but finishes in milliseconds even on a huge table. (A volatile default like `now()` or `random()` would still rewrite every row.)
+- **Why `NOT VALID`**: a plain `ADD CONSTRAINT CHECK` scans every existing row while holding an `ACCESS EXCLUSIVE` lock, which blocks all reads and writes for the duration. `NOT VALID` enforces the rule for new and updated rows immediately but skips the scan.
+
+### `0003_validate_findings_severity.sql` (later release)
+```sql
+ALTER TABLE "findings" VALIDATE CONSTRAINT "findings_severity_check";
+```
+`VALIDATE` scans existing rows with a weaker `SHARE UPDATE EXCLUSIVE` lock, so normal reads and writes continue during the scan.
+
+An honest detail: Drizzle's migrator applies all pending migrations in **one transaction**. On a fresh database (tests, CI, the first Neon deploy) 0002 and 0003 run together, which is fine on a small or empty table. The lock benefit applies when they ship in **separate deploys**, which is why they are separate files: in a real team 0002 goes out with release N and 0003 with release N+1.
+
+### Code changes
+- `evaluateDrift` assigns a severity per finding:
+  - ORPHANED_ACCOUNT: `critical` (a former employee can still read or push code)
+  - UNMAPPED_ACCOUNT: `critical` if the unknown account is an org admin, else `high`
+  - STALE_ADMIN: `high`
+  - PRIVILEGE_CREEP: `high` for repo admin, `medium` otherwise and for teams
+- The upsert writes `severity` and updates it on conflict (`severity = excluded.severity`), so existing rows that got `'medium'` from the default are corrected on the next drift run. That is the backfill: no separate data migration needed, and it happens through normal code paths.
+
+### Test: `test/migration-severity.test.ts`
+This tests the migration the way production experiences it:
+1. Creates a scratch database `accesslens_migration_check`.
+2. Builds a copy of `drizzle/` whose journal stops after `0001` and applies it: the **old** schema.
+3. Inserts a finding the way the old code did (no severity).
+4. Applies **all** migrations: the deploy.
+5. Asserts: the old row reads `medium`; an old-style insert (no severity) still succeeds; an invalid severity is rejected by `findings_severity_check`; and `pg_constraint.convalidated` is true (0003 ran).
+6. Drops the scratch database.
+
+Plus rule tests for each severity and a drift test showing a severity change (admin to maintain) updates the existing row from `high` to `medium`.
+
+### Verification
+- `npm run typecheck`: passes. `npm test`: 58 of 58 pass.
+- Dev database migrated; `\d findings` shows `severity text not null default 'medium'` and the CHECK constraint.
+- `drizzle-kit generate` reports no pending schema changes, so the hand-edited SQL and the TypeScript schema agree.
+
+### Interview angles
+- **What makes a migration backward compatible?** Old code must keep working against the new schema: add things with defaults, never rename or drop in the same release that stops using them.
+- **Why is ADD COLUMN with a default fast now?** Postgres 11+ stores a constant default in the catalog instead of rewriting rows.
+- **How do you add a constraint to a big table without downtime?** `ADD CONSTRAINT ... NOT VALID`, then `VALIDATE CONSTRAINT` separately with a weaker lock.
+- **What would the contract phase look like here?** For example dropping the default once every writer sets severity explicitly, or for a rename: add new column, dual-write, backfill, switch reads, stop writing old, drop old. Each in its own deploy.
+- **How did you test it?** Applied the old migrations to a scratch database, wrote old-style data, applied the new ones, and asserted old reads and writes still work.

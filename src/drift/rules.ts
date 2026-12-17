@@ -1,4 +1,4 @@
-import type { DriftRule } from "../db/schema.js";
+import type { DriftRule, Severity } from "../db/schema.js";
 import { exceeds, type Permission } from "../policy/permissions.js";
 import type { RolesPolicy } from "../policy/roles.js";
 
@@ -14,6 +14,7 @@ export interface DriftFinding {
   rule: DriftRule;
   login: string;
   resource: string;
+  severity: Severity;
   details: Record<string, unknown>;
 }
 
@@ -35,10 +36,13 @@ export function evaluateDrift(inputs: DriftInputs, policy: RolesPolicy, today: s
 
     // UNMAPPED_ACCOUNT: access, but HR does not know who this is.
     if (!employee) {
+      const isAdmin = inputs.members.some((m) => m.login === login && m.orgRole === "admin");
       findings.push({
         rule: "UNMAPPED_ACCOUNT",
         login,
         resource: "org",
+        // An unknown person who is an org owner is the worst case.
+        severity: isAdmin ? "critical" : "high",
         details: { reason: "GitHub account with access is not linked to any employee in the HR roster" },
       });
       continue;
@@ -52,6 +56,7 @@ export function evaluateDrift(inputs: DriftInputs, policy: RolesPolicy, today: s
         rule: "ORPHANED_ACCOUNT",
         login,
         resource: "org",
+        severity: "critical", // a former employee can still read or push code
         details: { status: employee.status, endDate: employee.endDate, reason: "Employee has left but still has access" },
       });
       // The whole account should go; listing each excess permission too would be noise.
@@ -72,6 +77,8 @@ export function evaluateDrift(inputs: DriftInputs, policy: RolesPolicy, today: s
           rule: "PRIVILEGE_CREEP",
           login,
           resource: `repo:${p.repo}`,
+          // Admin on a repo can change its settings and protections.
+          severity: p.permission === "admin" ? "high" : "medium",
           details: { role: employee.role, actual: p.permission, allowed: role.maxRepoPermission },
         });
       }
@@ -84,6 +91,7 @@ export function evaluateDrift(inputs: DriftInputs, policy: RolesPolicy, today: s
           rule: "PRIVILEGE_CREEP",
           login,
           resource: `team:${t.teamSlug}`,
+          severity: "medium",
           details: { role: employee.role, team: t.teamSlug, allowedTeams: role.allowedTeams },
         });
       }
@@ -97,6 +105,7 @@ export function evaluateDrift(inputs: DriftInputs, policy: RolesPolicy, today: s
         rule: "STALE_ADMIN",
         login,
         resource: "org-admin",
+        severity: "high",
         details: { role: employee.role, reason: "Org admin, but the role does not allow org admin" },
       });
     }

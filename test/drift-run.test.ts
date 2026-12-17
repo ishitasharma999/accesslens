@@ -115,3 +115,22 @@ describe("runDrift", () => {
     expect(next.status).toBe("succeeded");
   });
 });
+
+describe("runDrift severity", () => {
+  it("stores the severity from the rules and updates it on later runs", async () => {
+    await runDrift(pool, { ...base, runKey: "k1" });
+    const rows = await db.select().from(findings).orderBy(asc(findings.rule));
+    expect(rows.map((f) => `${f.rule} ${f.severity}`)).toEqual([
+      "ORPHANED_ACCOUNT critical",
+      "PRIVILEGE_CREEP high",
+      "STALE_ADMIN high",
+      "UNMAPPED_ACCOUNT high",
+    ]);
+
+    // ann goes from admin to maintain: still creep, but lower severity.
+    await db.update(githubRepoPermissions).set({ permission: "maintain" });
+    await runDrift(pool, { ...base, runKey: "k2" });
+    const [creep] = await db.select().from(findings).where(eq(findings.rule, "PRIVILEGE_CREEP"));
+    expect(creep?.severity).toBe("medium");
+  });
+});
