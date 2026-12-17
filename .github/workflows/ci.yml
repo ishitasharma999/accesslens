@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch cancels the older, now pointless run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The workflow only reads the code; it cannot push, comment or change settings.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # A real Postgres 17 next to the job, the same version as docker-compose.yml.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: accesslens
+          POSTGRES_PASSWORD: accesslens
+          POSTGRES_DB: accesslens
+        ports:
+          - 5432:5432
+        # The job waits until Postgres answers before running any step.
+        options: >-
+          --health-cmd "pg_isready -U accesslens -d accesslens"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+
+    env:
+      DATABASE_URL: postgres://accesslens:accesslens@localhost:5432/accesslens
+      TEST_DATABASE_URL: postgres://accesslens:accesslens@localhost:5432/accesslens_test
+      # A throwaway value for CI only; never used anywhere real.
+      JWT_SECRET: ci-only-jwt-secret-not-used-anywhere-else-0123456789
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # npm ci installs exactly what package-lock.json says, and fails if it is out of date.
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Create the test database
+        run: psql "$DATABASE_URL" -c "create database accesslens_test"
+
+      - name: Migrate
+        run: |
+          npm run db:migrate
+          npm run db:migrate:test
+
+      - name: Test
+        run: npm test
+
+      # Proves the production build compiles too.
+      - name: Build
+        run: npm run build
