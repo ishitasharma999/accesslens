@@ -695,3 +695,85 @@ Signature unit tests (right, wrong secret, wrong length, missing, wrong algorith
 - **Why re-fetch instead of applying the payload?** Ordering and effective-permission semantics; re-reading converges to the truth.
 - **What if webhooks are missed?** The scheduled full sync is the source of truth; webhooks only make detection faster.
 - **Why rate limit a webhook endpoint, and why does `trust proxy` matter?** It is public; limiting must be by the real client IP, which behind a proxy comes from `X-Forwarded-For`, which must only be trusted when a proxy exists.
+
+---
+
+## Step 9: Review workflow
+
+Goal: the periodic **user access review** SOC 2 asks for. An admin opens a campaign that freezes everyone's current access; each grant is assigned to a reviewer; the assigned reviewer approves or revokes it with a written justification; the campaign closes only when everything is decided.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `src/db/schema.ts`, `drizzle/0006_review_campaigns.sql` | `review_campaigns`, `review_items` |
+| `src/reviews/service.ts` | `createCampaign`, `decideItem`, `reassignItem`, `closeCampaign`, `campaignProgress`, `listItems` |
+| `src/lib/errors.ts` | `AppError` with a code, independent of GraphQL |
+| `src/graphql/reviews.ts` | Review types, queries and mutations |
+| `src/graphql/schema.ts` | Combines base and review type definitions and resolvers |
+| `test/reviews.test.ts` | Tests |
+
+### Data model
+- `review_campaigns`: name, `open`/`closed`, who created it, when it closed.
+- `review_items`: one row per grant: `login`, `resource` (`org`, `team:<slug>`, `repo:<name>`), `access` (`admin`, `member`, `write`...), a **copy** of the HR data (email, role, status), the assigned `reviewer_id`, and the `decision`, `justification`, `decided_at`.
+- Unique `(campaign_id, login, resource)`: a grant appears once per campaign.
+- Foreign keys to `users` and `review_campaigns` with **no cascade delete**: review evidence must never disappear because a campaign or user row was removed; the database refuses instead.
+- Index on `reviewer_id` for "my queue" lookups.
+- Two CHECK constraints: `decision` is `approve`/`revoke` or null, and **a decision always has a non-blank justification and a timestamp**. A test bypasses the service and writes directly with Drizzle; the database still refuses.
+
+### Why snapshot the grants?
+An access review is evidence that "on date X, person Y reviewed access Z and decided D". If items pointed at the live `github_*` tables, the next sync would change or delete what was reviewed. Copying the grants (and the HR data) at creation makes the campaign a **point-in-time record**. Tested: deleting all members after creation leaves the items intact.
+
+### Reviewer assignment
+`createCampaign(name, reviewerIds)`:
+- Reviewers must exist and have role `reviewer` or `admin` (auditors are read-only by design; separation of duties).
+- All grants of one login go to **the same reviewer**, so one person judges someone's whole access in context. Logins are sorted and spread round-robin across the reviewers.
+- Everything happens in one transaction: either the campaign and all its items exist, or nothing.
+- With no data to review, it refuses (`BAD_USER_INPUT`) instead of creating an empty campaign.
+- `reassignReviewItem` (admin) moves an **undecided** item to another reviewer.
+
+### Deciding: one conditional UPDATE (`decideItem`)
+```sql
+UPDATE review_items SET decision = ..., justification = ..., decided_at = now()
+WHERE id = $item AND reviewer_id = $me AND decision IS NULL
+  AND EXISTS (SELECT 1 FROM review_campaigns WHERE id = campaign_id AND status = 'open')
+RETURNING *;
+```
+All four rules (right item, **assigned reviewer only**, not decided yet, campaign open) are in the `WHERE`. This is atomic: if two requests race, Postgres row locking lets only one update match `decision IS NULL`; the other updates zero rows. A test runs two decisions concurrently and asserts exactly one succeeds. Compare with "SELECT the item, check in code, then UPDATE": two requests could both pass the check.
+
+Only when zero rows were updated does the code read the item to explain **why** (`NOT_FOUND`, `FORBIDDEN` for a different reviewer, `CONFLICT` for closed or already decided). The fast path is one query.
+
+"Only the assigned reviewer" applies to admins too: an admin can reassign, but cannot decide someone else's item. That keeps the record honest about who made each decision.
+
+Decisions are **final**: changing an answer after the fact would undermine the evidence. A justification needs at least 10 characters after trimming (`"   ok   "` is rejected).
+
+### Closing (`closeCampaign`)
+- Refuses while any item is undecided (`CONFLICT: 6 item(s) are still undecided`): a review with gaps is not complete evidence.
+- `SELECT ... FOR UPDATE` locks the campaign row inside the transaction so the check and the close happen together.
+- After closing, decisions are refused (the `EXISTS ... status = 'open'` condition).
+
+### Visibility
+- Admins and auditors see every item of a campaign.
+- Reviewers see **only their own items** (`ReviewCampaign.items` filters by `reviewer_id` for the reviewer role) and have `myReviewItems` as their work queue.
+- `progress` (total, decided, approved, revoked) is computed in SQL with `count(*) FILTER (WHERE ...)`, one query instead of loading rows.
+
+### Errors without coupling (`src/lib/errors.ts`)
+The service throws `AppError(message, code)` and knows nothing about GraphQL. The resolver wrapper `run()` converts `AppError` into a `GraphQLError` with the same code; anything else is rethrown and masked as unexpected. The same service could back a REST API or a CLI unchanged.
+
+### Schema modularity
+`createSchema({ typeDefs: [base, reviews], resolvers: [base, reviews] })`. The review module uses `extend type Query` / `extend type Mutation` to add its fields, so each feature owns its part of the API.
+
+### What revoke does (and does not) do
+A `revoke` decision records that access must be removed; it does not call GitHub, because the sync token is read-only on purpose (least privilege). Remediation is done by an org owner, and the next sync plus drift run show whether the access is actually gone. Auditors compare closed campaigns' revoke lists against later snapshots.
+
+### Tests (`test/reviews.test.ts`)
+Snapshot size and content, one reviewer per login, HR data copied, frozen after later changes, only admins create, auditors cannot be reviewers, assigned reviewer can approve, other reviewers **and admins and auditors** cannot decide, blank justification rejected, decisions final, concurrent decisions (one wins), database CHECK holds even when code is bypassed, unknown item, reviewer-only visibility, closing refused with pending items then succeeds with correct counts, no decisions after closing, reassignment moves the right to decide.
+
+### Verification
+- `npm run typecheck`: passes. `npm test`: 119 of 119 pass.
+
+### Interview angles
+- **How do you enforce "only the assigned reviewer can decide" safely?** Put every rule in the `WHERE` of one `UPDATE ... RETURNING`; zero rows means refused. No check-then-act race.
+- **Why snapshot instead of referencing live data?** Reviews are evidence of a point in time; live data changes.
+- **Why are decisions final and justified, enforced in the database?** Integrity of the audit trail must not depend on every code path being correct.
+- **How do you keep business logic independent of the API layer?** Domain errors with codes, converted at the edge.

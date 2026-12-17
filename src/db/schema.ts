@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { Permission } from "../policy/permissions.js";
-import { bigint, check, date, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, unique } from "drizzle-orm/pg-core";
+import { bigint, check, date, index, integer, jsonb, pgTable, primaryKey, serial, text, timestamp, unique } from "drizzle-orm/pg-core";
 
 // ---------- HR roster (imported from CSV in step 3) ----------
 
@@ -151,4 +151,60 @@ export const webhookDeliveries = pgTable(
     processedAt: timestamp("processed_at", { withTimezone: true }),
   },
   (t) => [check("webhook_deliveries_status_check", sql`${t.status} in ('received', 'processed', 'ignored', 'failed')`)],
+);
+
+// ---------- Access review campaigns (step 9) ----------
+
+// A campaign is one periodic access review (e.g. "Q4 2026 access review").
+export const reviewCampaigns = pgTable(
+  "review_campaigns",
+  {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+    status: text("status").notNull().default("open"), // 'open' | 'closed'
+    createdBy: integer("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (t) => [check("review_campaigns_status_check", sql`${t.status} in ('open', 'closed')`)],
+);
+
+export const REVIEW_DECISIONS = ["approve", "revoke"] as const;
+export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
+
+// One grant to review: a frozen copy of the access at campaign creation, so
+// later syncs never change what was reviewed (the evidence an auditor needs).
+export const reviewItems = pgTable(
+  "review_items",
+  {
+    id: serial("id").primaryKey(),
+    campaignId: integer("campaign_id")
+      .notNull()
+      .references(() => reviewCampaigns.id),
+    login: text("login").notNull(),
+    resource: text("resource").notNull(), // "org", "team:<slug>" or "repo:<name>"
+    access: text("access").notNull(), // "admin", "member", "write", ...
+    // Who HR says this is, copied at snapshot time (null if unmapped).
+    employeeEmail: text("employee_email"),
+    employeeRole: text("employee_role"),
+    employeeStatus: text("employee_status"),
+    reviewerId: integer("reviewer_id")
+      .notNull()
+      .references(() => users.id),
+    decision: text("decision").$type<ReviewDecision>(),
+    justification: text("justification"),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("review_items_campaign_login_resource_unique").on(t.campaignId, t.login, t.resource),
+    index("review_items_reviewer_idx").on(t.reviewerId),
+    check("review_items_decision_check", sql`${t.decision} is null or ${t.decision} in ('approve', 'revoke')`),
+    // A decision always comes with a written reason and a timestamp; enforced by the database itself.
+    check(
+      "review_items_decision_complete_check",
+      sql`${t.decision} is null or (length(trim(${t.justification})) > 0 and ${t.decidedAt} is not null)`,
+    ),
+  ],
 );

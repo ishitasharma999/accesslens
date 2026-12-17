@@ -7,6 +7,7 @@ import { signToken } from "../auth/jwt.js";
 import { authenticate, createUser } from "../auth/users.js";
 import { driftRuns, employees, findings, users, type DriftRule, type Severity, type UserRole } from "../db/schema.js";
 import type { GraphQLContext } from "./context.js";
+import { reviewResolvers, reviewTypeDefs } from "./reviews.js";
 
 const typeDefs = /* GraphQL */ `
   enum UserRole {
@@ -142,96 +143,103 @@ const createUserInput = z.object({
 });
 
 export const schema = createSchema<GraphQLContext>({
-  typeDefs,
-  resolvers: {
-    // GraphQL enums are UPPER_CASE by convention; the database stores lower case.
-    // These maps translate in both directions automatically.
-    UserRole: { ADMIN: "admin", REVIEWER: "reviewer", AUDITOR: "auditor" },
-    Severity: { LOW: "low", MEDIUM: "medium", HIGH: "high", CRITICAL: "critical" },
-    FindingStatus: { OPEN: "open", RESOLVED: "resolved" },
+  // Each feature contributes its own types; "extend type Query" adds fields.
+  typeDefs: [typeDefs, reviewTypeDefs],
+  resolvers: [
+    {
+      // GraphQL enums are UPPER_CASE by convention; the database stores lower case.
+      // These maps translate in both directions automatically.
+      UserRole: { ADMIN: "admin", REVIEWER: "reviewer", AUDITOR: "auditor" },
+      Severity: { LOW: "low", MEDIUM: "medium", HIGH: "high", CRITICAL: "critical" },
+      FindingStatus: { OPEN: "open", RESOLVED: "resolved" },
 
-    Query: {
-      me: (_parent, _args, ctx) => (ctx.user ? findUser(ctx, ctx.user.id) : null),
+      Query: {
+        me: (_parent, _args, ctx) => (ctx.user ? findUser(ctx, ctx.user.id) : null),
 
-      findings: async (
-        _parent,
-        args: { status?: string; rule?: DriftRule; severity?: Severity; login?: string },
-        ctx,
-      ) => {
-        requireRole(ctx, ROLES.readFindings);
-        const conditions: SQL[] = [];
-        if (args.status) conditions.push(eq(findings.status, args.status));
-        if (args.rule) conditions.push(eq(findings.rule, args.rule));
-        if (args.severity) conditions.push(eq(findings.severity, args.severity));
-        if (args.login) conditions.push(eq(findings.login, args.login.toLowerCase()));
-        const rows = await ctx.db
-          .select()
-          .from(findings)
-          .where(and(...conditions))
-          .orderBy(desc(findings.lastSeenAt), findings.id);
-        return rows.map(toFinding);
+        findings: async (
+          _parent,
+          args: { status?: string; rule?: DriftRule; severity?: Severity; login?: string },
+          ctx,
+        ) => {
+          requireRole(ctx, ROLES.readFindings);
+          const conditions: SQL[] = [];
+          if (args.status) conditions.push(eq(findings.status, args.status));
+          if (args.rule) conditions.push(eq(findings.rule, args.rule));
+          if (args.severity) conditions.push(eq(findings.severity, args.severity));
+          if (args.login) conditions.push(eq(findings.login, args.login.toLowerCase()));
+          const rows = await ctx.db
+            .select()
+            .from(findings)
+            .where(and(...conditions))
+            .orderBy(desc(findings.lastSeenAt), findings.id);
+          return rows.map(toFinding);
+        },
+
+        finding: async (_parent, args: { id: string }, ctx) => {
+          requireRole(ctx, ROLES.readFindings);
+          const id = parseId(args.id);
+          if (id === null) return null;
+          const [row] = await ctx.db.select().from(findings).where(eq(findings.id, id));
+          return row ? toFinding(row) : null;
+        },
+
+        driftRuns: async (_parent, args: { limit: number }, ctx) => {
+          requireRole(ctx, ROLES.readRuns);
+          const limit = Math.min(Math.max(args.limit, 1), 100); // never let a client ask for everything
+          const rows = await ctx.db.select().from(driftRuns).orderBy(desc(driftRuns.id)).limit(limit);
+          return rows.map((r) => ({
+            ...r,
+            id: String(r.id),
+            startedAt: iso(r.startedAt),
+            finishedAt: iso(r.finishedAt),
+            summary: r.summary ? JSON.stringify(r.summary) : null,
+          }));
+        },
+
+        employees: async (_parent, _args, ctx) => {
+          requireRole(ctx, ROLES.readRoster);
+          const rows = await ctx.db.select().from(employees).orderBy(employees.email);
+          return rows.map((e) => ({ ...e, id: String(e.id) }));
+        },
+
+        users: async (_parent, _args, ctx) => {
+          requireRole(ctx, ROLES.manageUsers);
+          const rows = await ctx.db.select().from(users).orderBy(users.id);
+          return rows.map(toUser);
+        },
       },
 
-      finding: async (_parent, args: { id: string }, ctx) => {
-        requireRole(ctx, ROLES.readFindings);
-        const id = parseId(args.id);
-        if (id === null) return null;
-        const [row] = await ctx.db.select().from(findings).where(eq(findings.id, id));
-        return row ? toFinding(row) : null;
-      },
+      Mutation: {
+        login: async (_parent, args: { email: string; password: string }, ctx) => {
+          const user = await authenticate(ctx.db, args.email, args.password);
+          if (!user) {
+            // Same message for "no such email" and "wrong password".
+            throw new GraphQLError("Invalid email or password", { extensions: { code: "UNAUTHENTICATED" } });
+          }
+          return { token: await signToken(user.id, ctx.jwtSecret), user: toUser(user) };
+        },
 
-      driftRuns: async (_parent, args: { limit: number }, ctx) => {
-        requireRole(ctx, ROLES.readRuns);
-        const limit = Math.min(Math.max(args.limit, 1), 100); // never let a client ask for everything
-        const rows = await ctx.db.select().from(driftRuns).orderBy(desc(driftRuns.id)).limit(limit);
-        return rows.map((r) => ({
-          ...r,
-          id: String(r.id),
-          startedAt: iso(r.startedAt),
-          finishedAt: iso(r.finishedAt),
-          summary: r.summary ? JSON.stringify(r.summary) : null,
-        }));
-      },
-
-      employees: async (_parent, _args, ctx) => {
-        requireRole(ctx, ROLES.readRoster);
-        const rows = await ctx.db.select().from(employees).orderBy(employees.email);
-        return rows.map((e) => ({ ...e, id: String(e.id) }));
-      },
-
-      users: async (_parent, _args, ctx) => {
-        requireRole(ctx, ROLES.manageUsers);
-        const rows = await ctx.db.select().from(users).orderBy(users.id);
-        return rows.map(toUser);
+        createUser: async (_parent, args: { input: unknown }, ctx) => {
+          requireRole(ctx, ROLES.manageUsers);
+          const parsed = createUserInput.safeParse(args.input);
+          if (!parsed.success) {
+            throw new GraphQLError(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), {
+              extensions: { code: "BAD_USER_INPUT" },
+            });
+          }
+          const [existing] = await ctx.db
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.email, parsed.data.email.toLowerCase()));
+          if (existing) {
+            throw new GraphQLError("A user with this email already exists", { extensions: { code: "BAD_USER_INPUT" } });
+          }
+          return toUser(await createUser(ctx.db, parsed.data));
+        },
       },
     },
-
-    Mutation: {
-      login: async (_parent, args: { email: string; password: string }, ctx) => {
-        const user = await authenticate(ctx.db, args.email, args.password);
-        if (!user) {
-          // Same message for "no such email" and "wrong password".
-          throw new GraphQLError("Invalid email or password", { extensions: { code: "UNAUTHENTICATED" } });
-        }
-        return { token: await signToken(user.id, ctx.jwtSecret), user: toUser(user) };
-      },
-
-      createUser: async (_parent, args: { input: unknown }, ctx) => {
-        requireRole(ctx, ROLES.manageUsers);
-        const parsed = createUserInput.safeParse(args.input);
-        if (!parsed.success) {
-          throw new GraphQLError(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), {
-            extensions: { code: "BAD_USER_INPUT" },
-          });
-        }
-        const [existing] = await ctx.db.select({ id: users.id }).from(users).where(eq(users.email, parsed.data.email.toLowerCase()));
-        if (existing) {
-          throw new GraphQLError("A user with this email already exists", { extensions: { code: "BAD_USER_INPUT" } });
-        }
-        return toUser(await createUser(ctx.db, parsed.data));
-      },
-    },
-  },
+    reviewResolvers,
+  ],
 });
 
 async function findUser(ctx: GraphQLContext, id: number) {
