@@ -19,9 +19,11 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/scripts/migrate.ts",
     "db:migrate:test": "tsx src/scripts/migrate.ts --test",
-    "roster:import": "tsx src/scripts/import-roster.ts"
+    "roster:import": "tsx src/scripts/import-roster.ts",
+    "github:sync": "tsx src/scripts/github-sync.ts"
   },
   "dependencies": {
+    "@octokit/rest": "^22.0.1",
     "csv-parse": "^7.0.3",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",

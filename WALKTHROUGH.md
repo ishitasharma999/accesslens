@@ -298,3 +298,74 @@ Loads the policy, parses the file, prints every error with its line number and e
 - **Why lowercase emails and logins?** Identity matching is the core of the product; case differences would create false "unmapped" findings.
 - **Why is policy JSON and not code?** Non-engineers can change it through review, it is auditable, and it is validated at load time.
 - **A subtle bug you caught?** `in` vs `Object.hasOwn`: prototype keys like `toString` passed the role check.
+
+---
+
+## Step 4: GitHub sync
+
+Goal: read who actually has access in the GitHub org (members, org admins, teams, effective repo permissions) and store it as a consistent snapshot. Reliability matters more than speed: pagination, retries with backoff, and respecting rate limits.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `src/github/client.ts` | Octokit client with a retry and rate-limit hook on every request |
+| `src/github/snapshot.ts` | `fetchSnapshot()`: reads members, admins, teams, repo permissions |
+| `src/github/save-snapshot.ts` | `saveSnapshot()`: replaces the stored snapshot in one transaction |
+| `src/github/sync.ts` | `syncGithub()`: fetch everything, then save |
+| `src/scripts/github-sync.ts` | `npm run github:sync` |
+| `src/config.ts` | Optional `GITHUB_ORG`, `GITHUB_TOKEN` |
+| `test/helpers/fake-github.ts` | In-memory GitHub API used as Octokit's `fetch` |
+| `test/github-client.test.ts`, `test/github-sync.test.ts` | Tests |
+
+### Which GitHub endpoints, and why
+- `GET /orgs/{org}/members` (all) and `?role=admin`: the member list does not include roles, so admins are fetched separately and matched by login.
+- `GET /orgs/{org}/teams`, then `GET /orgs/{org}/teams/{slug}/members` for each team.
+- `GET /orgs/{org}/repos`, then `GET /repos/{org}/{repo}/collaborators?affiliation=all` for each repo. `affiliation=all` returns everyone who can access the repo **for any reason**: org base permission, team membership, or a direct grant, including outside collaborators who are not org members. Each entry has the **effective** permission, which is what an access review must judge. Computing it ourselves from teams plus base permission plus direct grants would be complex and easy to get wrong.
+- GitHub reports permissions as booleans (`admin`, `maintain`, `push`, `triage`, `pull`). `highestPermission()` picks the highest true one and maps `push` to `write` and `pull` to `read`, GitHub's names in the UI.
+
+The token is a **fine-grained PAT** scoped to the test org with read-only permissions. Least privilege: the sync can see access but cannot change anything.
+
+### Pagination
+GitHub returns at most 100 items per page and puts the next page's URL in the `Link` header (`<...&page=2>; rel="next"`). `octokit.paginate()` follows those links until there is no `next`. We request `per_page: 100` to minimize the number of calls (and rate limit used). The tests serve members and repos over two pages and assert that page 2 was requested.
+
+### Retries, backoff and rate limits (`src/github/client.ts`)
+`octokit.hook.wrap("request", ...)` wraps **every** HTTP request, including each page of a paginated list, so retry logic lives in one place instead of around every call.
+
+`retryDelayMs(error, attempt)` decides, in this order:
+1. **`Retry-After` header present** (secondary rate limit or 429): wait exactly that long. The server knows best.
+2. **Primary rate limit exhausted** (`403`/`429` with `x-ratelimit-remaining: 0`): wait until `x-ratelimit-reset` (a Unix timestamp) plus one second.
+3. **Transient failure** (network error, 429, any 5xx): exponential backoff `base * 2^(attempt-1)` (1s, 2s, 4s) plus random **jitter**. Jitter spreads retries out so many clients that failed together do not all retry at the same instant (the "thundering herd").
+4. **Anything else** (400, 401, 404, a 403 that is a real permission error): no retry. It will fail the same way again; retrying wastes time and rate limit.
+
+Guards: `maxAttempts` (4 total), and `maxWaitMs` (60s). If GitHub says "wait an hour", we fail now with a clear error instead of hanging a job for an hour; the next scheduled sync picks up.
+
+`sleep` is injectable. Tests pass a no-op (or a spy) so retry tests run instantly and can assert how many times we waited.
+
+### Never write a half-read snapshot (`sync.ts`, `save-snapshot.ts`)
+`syncGithub` reads **everything** from GitHub first, in memory, and only then writes. If any call fails after retries, it throws before touching the database, so a failed sync can never wipe good data with a partial one. Tested: a 403 on the teams endpoint leaves the previous snapshot intact.
+
+`saveSnapshot` deletes the old rows and inserts the new ones **in one transaction**. Because of Postgres MVCC (each transaction sees a consistent snapshot of committed data), other connections, like the drift engine, keep seeing the old snapshot until `COMMIT`, then see the new one. Nobody ever reads a mix.
+
+Why "replace everything" instead of diffing? It is simple and obviously correct: removed access disappears automatically (tested: a member who left is gone after the next sync). For a test org of this size it is cheap. Webhooks in Step 8 add targeted, incremental resyncs, and this full sync stays the **source of truth** that repairs anything a missed webhook got wrong.
+
+Logins are lowercased on the way in, matching the roster import, because GitHub logins are case-insensitive.
+
+### Testing with a fake GitHub (`test/helpers/fake-github.ts`)
+Instead of mocking Octokit's methods, the tests give Octokit a fake `fetch`. The real Octokit code still runs: URL building, headers, error classes, `Link` header parsing in `paginate`. Only the network is replaced. The fake:
+- serves registered pages and adds a correct `Link` header when there are more pages;
+- can make the next N calls to a route fail with a given status and headers;
+- records every call (`path#page`) so tests can assert on retries and pagination.
+
+Tests cover: `Retry-After`, rate-limit reset, exponential backoff ranges, no retry on 404/401/permission 403, retry then success, giving up after `maxAttempts`, refusing to sleep beyond `maxWaitMs`, full sync with pagination and lowercasing, snapshot replacement, failure leaves old data, and a transient 503 mid-sync.
+
+### Verification
+- `npm run typecheck`: passes. `npm test`: 35 of 35 pass.
+- `npm run github:sync` without credentials exits with code 1 and a clear message.
+- A run against the real test org is pending its creation (`GITHUB_ORG`, `GITHUB_TOKEN`).
+
+### Interview angles
+- **How do you handle rate limits?** Respect `Retry-After` first, then `x-ratelimit-remaining`/`reset`, exponential backoff with jitter for transient errors, never retry permanent errors, and cap total wait.
+- **What if the sync fails halfway?** Read fully, then write in one transaction. Readers see old or new, never partial.
+- **Why effective permissions from `collaborators?affiliation=all`?** It is what GitHub actually enforces, including team and base permissions; re-deriving it is error-prone.
+- **How do you test code that calls an external API?** Swap the transport (`fetch`), keep the real client logic, and script failures deterministically.

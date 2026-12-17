@@ -14,6 +14,10 @@ const envSchema = z.object({
   DATABASE_URL: z.url(),
   // Only required when running tests.
   TEST_DATABASE_URL: z.url().optional(),
+  // Optional so the API can start without them; the sync checks before running.
+  // An empty value in .env ("GITHUB_TOKEN=") counts as not set.
+  GITHUB_ORG: z.string().optional().transform((v) => v || undefined),
+  GITHUB_TOKEN: z.string().optional().transform((v) => v || undefined),
 });
 
 export type Config = z.infer<typeof envSchema> & { databaseUrl: string };
