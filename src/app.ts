@@ -1,15 +1,24 @@
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
+import type { Db } from "./db/client.js";
+import { createGraphqlHandler } from "./graphql/yoga.js";
 
 // Everything the app needs from the outside world is passed in.
 // Production passes real implementations; tests can pass fakes.
 export interface AppDeps {
+  db: Db;
   pingDb: () => Promise<void>;
+  jwtSecret: string;
 }
 
 // Build the Express app without starting a server.
 // Tests import this and call it through Supertest, no port needed.
 export function createApp(deps: AppDeps): Express {
   const app = express();
+
+  // GraphQL first: Yoga reads the request body itself, so it must see it
+  // before any Express body parser consumes it.
+  const graphql = createGraphqlHandler(deps.db, deps.jwtSecret);
+  app.use(graphql.graphqlEndpoint, graphql);
 
   app.use(express.json());
 

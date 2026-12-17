@@ -6,6 +6,16 @@ if (existsSync(".env")) {
 }
 
 export default defineConfig({
+  // graphql 17 ships a "development" build and a default build. In test mode
+  // Vite adds the "development" condition, so our code got the development
+  // build while Node loaded the default build for graphql-yoga: two different
+  // GraphQLError classes, and Yoga masked our errors as unexpected. Using Vite's
+  // default conditions with "production" makes both load the same file.
+  ssr: {
+    resolve: {
+      conditions: ["module", "node", "production"],
+    },
+  },
   test: {
     include: ["test/**/*.test.ts"],
     environment: "node",

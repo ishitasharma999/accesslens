@@ -524,3 +524,98 @@ Plus rule tests for each severity and a drift test showing a severity change (ad
 - **How do you add a constraint to a big table without downtime?** `ADD CONSTRAINT ... NOT VALID`, then `VALIDATE CONSTRAINT` separately with a weaker lock.
 - **What would the contract phase look like here?** For example dropping the default once every writer sets severity explicitly, or for a rename: add new column, dual-write, backfill, switch reads, stop writing old, drop old. Each in its own deploy.
 - **How did you test it?** Applied the old migrations to a scratch database, wrote old-style data, applied the new ones, and asserted old reads and writes still work.
+
+---
+
+## Step 7: Auth, GraphQL schema and tests
+
+Goal: users log in with a password, get a JWT, and query a GraphQL API at `/graphql` where each resolver enforces the caller's role (admin, reviewer, auditor).
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `src/db/schema.ts`, `drizzle/0004_users.sql` | `users` table with role CHECK |
+| `src/auth/password.ts` | scrypt hashing and constant-time verification |
+| `src/auth/jwt.ts` | Sign and verify JWTs with `jose` |
+| `src/auth/users.ts` | `createUser`, `authenticate` |
+| `src/auth/guards.ts` | `requireUser`, `requireRole` |
+| `src/graphql/context.ts` | Per-request context: db, current user from the Bearer token |
+| `src/graphql/schema.ts` | SDL type definitions and resolvers |
+| `src/graphql/yoga.ts` | GraphQL Yoga handler, GraphiQL, error masking |
+| `src/app.ts`, `src/server.ts` | Mount `/graphql`; app now receives `db` and `jwtSecret` |
+| `src/config.ts` | `JWT_SECRET` (required, at least 32 chars) |
+| `src/scripts/create-user.ts` | `npm run user:create -- <email> <name> <role>` |
+| `vitest.config.ts` | Module resolution fix (see below) |
+| `test/auth.test.ts`, `test/graphql.test.ts`, `test/helpers/*` | Tests and helpers |
+
+### Passwords: scrypt (`src/auth/password.ts`)
+- Never store passwords; store a **slow, salted hash**. General hashes like SHA-256 are designed to be fast, which helps an attacker guess billions per second from a leaked table. **scrypt** is deliberately expensive in CPU and **memory** (`N=16384, r=8`: about 16 MB per hash), which makes GPU and ASIC guessing costly. It is built into Node (`node:crypto`), so no native dependency.
+- A random 16-byte **salt** per password means equal passwords have different hashes, and precomputed tables are useless.
+- Stored format `scrypt$N$r$p$salt$hash`: the parameters are saved with the hash, so the cost can be raised later and old hashes still verify.
+- **`timingSafeEqual`** compares hashes in constant time. A normal `===` stops at the first different byte, and response timing could leak how much of a guess was right.
+- A malformed stored value returns `false` instead of throwing.
+
+### Tokens: JWT with jose (`src/auth/jwt.ts`)
+- After login the client gets a JWT and sends `Authorization: Bearer <token>`. The server does not store sessions.
+- Claims: `sub` (user id), `iss`, `aud`, `iat`, `exp` (1 hour). Verification checks the signature, expiry, issuer and audience.
+- `algorithms: ["HS256"]` is pinned. The classic JWT attack is a token with `alg: none` (no signature) or an algorithm confusion; pinning rejects them. A test sends an unsigned `alg: none` token.
+- HS256 (one shared secret) fits because the same service issues and verifies. With separate verifiers you would use RS256/EdDSA so verifiers only hold a public key.
+- `JWT_SECRET` is validated at startup (at least 32 characters). The local one was generated randomly into `.env`.
+- Short lifetime limits the damage of a stolen token. A refresh-token flow is the next step if sessions need to last longer.
+
+### Login (`src/auth/users.ts`)
+- Email is lowercased on create and on login.
+- **The same error for "no such email" and "wrong password"** (`Invalid email or password`), so the API does not reveal which emails have accounts.
+- **Timing too**: if the email does not exist, we still run a scrypt verification against a dummy hash. Otherwise "unknown email" would answer in ~1 ms and "wrong password" in ~50 ms, and an attacker could enumerate accounts by timing.
+
+### Who is calling (`src/graphql/context.ts`)
+Yoga builds a context per request: read the Bearer token, verify it, then **load the user from the database** by id. Trusting a role baked into the token would mean a demoted or deleted user keeps their power until the token expires; loading per request makes changes immediate (tested: role change and deletion). The cost is one primary-key lookup per request. An invalid token is not an error at this point; the request is simply anonymous and protected resolvers refuse it.
+
+### Authorization in resolvers (`src/auth/guards.ts`, `src/graphql/schema.ts`)
+- `requireUser` throws `UNAUTHENTICATED`; `requireRole(ctx, [...])` throws `FORBIDDEN`. Codes are in `extensions.code`, so clients can branch on them instead of parsing messages.
+- Every resolver states its rule through one `ROLES` table:
+  - admin: everything, including user management
+  - reviewer: findings (and later their assigned reviews)
+  - auditor: read-only findings, drift runs and roster
+- Authorization lives **in the resolvers** (next to the data access), not only in the HTTP layer, because in GraphQL one request can ask for many fields; each field must protect itself.
+- A test matrix checks every role against every protected query.
+
+### Schema design (`src/graphql/schema.ts`)
+- SDL first (`typeDefs`), readable as the API contract.
+- Enums are UPPER_CASE in GraphQL (convention) and lower case in the database. Yoga's enum resolver maps (`Severity: { HIGH: "high", ... }`) translate both ways automatically, for outputs and for arguments.
+- Timestamps are ISO 8601 strings and `details` is a JSON string. Mapping functions (`toFinding`, `toUser`) shape rows explicitly, so a column added to the database never leaks into the API by accident (for example `password_hash` can never be returned: `toUser` picks fields).
+- `findings` supports filters (status, rule, severity, login), built as a list of SQL conditions.
+- `driftRuns(limit)` is clamped to 1..100 so a client cannot request an unbounded list.
+- IDs that are not positive integers return `null` instead of a database error.
+- `createUser` validates input with zod (email format, password at least 12 characters) and returns `BAD_USER_INPUT` for bad input or a duplicate email.
+
+### Error masking (`src/graphql/yoga.ts`)
+`maskedErrors: true`: an unexpected exception (bug, database error) reaches the client only as `"Unexpected error."`; the details go to the server log. Errors we throw on purpose as `GraphQLError` pass through. A test injects a database error whose message contains a fake connection string and asserts it does not appear in the response.
+
+### A real problem found: two copies of GraphQLError in tests (`vitest.config.ts`)
+In tests, every intentional error came back masked as `INTERNAL_SERVER_ERROR`, while the real server (checked with curl) returned `UNAUTHENTICATED` correctly. Cause: graphql 17 publishes a development build and a default build. In test mode Vite adds the `development` export condition, so **our** code imported the development build, while Node loaded the default build for graphql-yoga. Two different `GraphQLError` classes existed, Yoga's `instanceof GraphQLError` check failed, and it masked our errors. Fix: tell Vite to resolve with `production` instead of `development`, so both sides load the same file. (A first attempt that added the `import` condition broke the `pg` package's CommonJS/ESM interop, so the change was kept minimal.) This class of issue is called the **dual package hazard**.
+
+### GraphiQL
+Yoga serves the GraphiQL playground on `GET /graphql` for browsers, in every environment (the deployed demo is meant to be explorable). It only gives a UI; every query still goes through the same auth.
+
+### Bootstrapping the first admin
+`createUser` needs an admin, so the first admin is created from the command line: `npm run user:create -- admin@accesslens.example "Local Admin" admin`. It generates a random password and prints it once. (The local dev admin's credentials are in `.env`, which is not committed.)
+
+### Test helpers
+- `testApp()` builds the real app wired to the test database, with overridable dependencies.
+- `userWithToken(role)` creates a user and a valid token.
+- `gql(app, query, variables, token)` posts a GraphQL operation through Supertest.
+- `resetDb()` now reads the table list from `pg_tables`, so tables from future migrations are cleaned automatically.
+
+### Verification
+- `npm run typecheck`: passes. `npm test`: 92 of 92 pass.
+- Manual: created an admin, logged in through `/graphql` on the running server, queried `me` and `employees` with the token, and `GET /graphql` with `accept: text/html` serves GraphiQL.
+
+### Interview angles
+- **How do you store passwords?** scrypt with per-password salt, parameters stored with the hash, constant-time comparison.
+- **How do you prevent user enumeration on login?** Same message for both failures and equal timing via a dummy hash check.
+- **JWT pitfalls?** Pin the algorithm, check `exp`/`iss`/`aud`, keep lifetimes short, and do not trust embedded roles for authorization decisions that must be revocable.
+- **Where does authorization live in GraphQL?** In resolvers, per field, because one request can touch many fields.
+- **How do you avoid leaking internals?** Error masking for unexpected errors, explicit codes for expected ones, and explicit row-to-API mapping so sensitive columns are never exposed.
+- **Tell me about a confusing bug.** The dual package hazard: same library loaded twice, `instanceof` silently false.

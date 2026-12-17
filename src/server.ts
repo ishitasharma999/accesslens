@@ -1,10 +1,10 @@
 import { config } from "./config.js";
 import { createApp } from "./app.js";
-import { pingDb, pool } from "./db/client.js";
+import { db, pingDb, pool } from "./db/client.js";
 import { startScheduler, type Scheduler } from "./drift/scheduler.js";
 import { scheduledDriftJob } from "./jobs/scheduled-drift.js";
 
-const app = createApp({ pingDb });
+const app = createApp({ db, pingDb, jwtSecret: config.JWT_SECRET });
 
 const server = app.listen(config.PORT, () => {
   console.log(`AccessLens listening on http://localhost:${config.PORT} (${config.NODE_ENV})`);

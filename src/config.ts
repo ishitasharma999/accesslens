@@ -18,6 +18,9 @@ const envSchema = z.object({
   // An empty value in .env ("GITHUB_TOKEN=") counts as not set.
   GITHUB_ORG: z.string().optional().transform((v) => v || undefined),
   GITHUB_TOKEN: z.string().optional().transform((v) => v || undefined),
+  // Signs login tokens. Long and random; generate with:
+  // node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+  JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
   // Scheduled sync + drift. Defaults to on, except in tests.
   SCHEDULER_ENABLED: z.enum(["true", "false"]).optional(),
   DRIFT_INTERVAL_MINUTES: z.coerce.number().int().min(1).default(60),

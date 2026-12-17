@@ -114,3 +114,21 @@ export const driftRuns = pgTable(
   },
   (t) => [check("drift_runs_status_check", sql`${t.status} in ('running', 'succeeded', 'failed')`)],
 );
+
+// ---------- App users and roles (step 7) ----------
+
+export const USER_ROLES = ["admin", "reviewer", "auditor"] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const users = pgTable(
+  "users",
+  {
+    id: serial("id").primaryKey(),
+    email: text("email").notNull().unique(),
+    name: text("name").notNull(),
+    passwordHash: text("password_hash").notNull(),
+    role: text("role").notNull().$type<UserRole>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("users_role_check", sql`${t.role} in ('admin', 'reviewer', 'auditor')`)],
+);
