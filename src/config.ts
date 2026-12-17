@@ -2,7 +2,8 @@ import { existsSync } from "node:fs";
 import { z } from "zod";
 
 // Load .env into process.env if it exists. Node 22 has this built in,
-// so we do not need the dotenv package.
+// so we do not need the dotenv package. Variables already set in the
+// real environment win over the file.
 if (existsSync(".env")) {
   process.loadEnvFile(".env");
 }
@@ -10,10 +11,28 @@ if (existsSync(".env")) {
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(3000),
+  DATABASE_URL: z.url(),
+  // Only required when running tests.
+  TEST_DATABASE_URL: z.url().optional(),
 });
 
-export type Config = z.infer<typeof envSchema>;
+export type Config = z.infer<typeof envSchema> & { databaseUrl: string };
+
+function loadConfig(): Config {
+  const env = envSchema.parse(process.env);
+
+  // Tests always run against the separate test database.
+  let databaseUrl = env.DATABASE_URL;
+  if (env.NODE_ENV === "test") {
+    if (!env.TEST_DATABASE_URL) {
+      throw new Error("TEST_DATABASE_URL must be set when NODE_ENV=test");
+    }
+    databaseUrl = env.TEST_DATABASE_URL;
+  }
+
+  return { ...env, databaseUrl };
+}
 
 // Parse once at startup. A bad value crashes the process immediately
 // with a clear message instead of failing later in a random place.
-export const config: Config = envSchema.parse(process.env);
+export const config: Config = loadConfig();

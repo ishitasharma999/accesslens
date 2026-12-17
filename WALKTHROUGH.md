@@ -111,3 +111,98 @@ Two tests:
 - **Why Express 5?** Native async error handling: rejected promises reach the error middleware without wrappers.
 - **Why compile for production instead of running tsx?** Smaller, faster start, no compiler dependency at runtime, and the build itself is a check.
 - **What does graceful shutdown buy you?** Zero dropped requests during deploys and restarts.
+
+---
+
+## Step 2: Docker Postgres, Drizzle schema, first migration, DB-aware /healthz
+
+Goal: a real database locally, a typed schema, versioned SQL migrations, and a health check that tells the truth about the database.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `docker-compose.yml` | Runs Postgres 17 locally |
+| `docker/postgres-init/01-create-test-db.sql` | Creates the separate `accesslens_test` database |
+| `drizzle.config.ts` | Tells drizzle-kit where the schema is and where to write migrations |
+| `src/db/schema.ts` | Table definitions in TypeScript |
+| `drizzle/0000_init.sql` | Generated SQL migration (committed) |
+| `src/db/client.ts` | Connection pool, Drizzle instance, `pingDb()` |
+| `src/db/migrate.ts` | `runMigrations(url)` used by the CLI script and by tests |
+| `src/scripts/migrate.ts` | `npm run db:migrate` entry point |
+| `src/config.ts` | Adds `DATABASE_URL`, `TEST_DATABASE_URL`, picks the right one |
+| `src/app.ts`, `src/server.ts` | `/healthz` checks the DB, dependencies are injected, pool closes on shutdown |
+| `vitest.config.ts`, `test/global-setup.ts` | Tests run against `accesslens_test`, migrated once before the run |
+| `test/healthz.test.ts`, `test/schema.test.ts` | Healthy, degraded, 404 and schema tests |
+| `.gitattributes` | Stores files with LF line endings regardless of OS |
+
+### `docker-compose.yml`
+- `postgres:17`, user/password/db all `accesslens`. These are local-only throwaway credentials, so they are fine in git; production uses Neon with a real secret.
+- `volumes: pgdata` keeps data across container restarts.
+- `./docker/postgres-init` is mounted into `/docker-entrypoint-initdb.d`. The official image runs every `.sql` there **once**, when the data directory is first created. We use it to create `accesslens_test`. (If you ever need to rerun it: `docker compose down -v` deletes the volume.)
+- `healthcheck` with `pg_isready` lets `npm run db:up` (`docker compose up -d --wait`) return only when Postgres is actually accepting connections, not just when the container started.
+
+### Why a separate test database?
+Integration tests insert and delete rows. Pointing them at a separate database means tests can never wipe dev data, and dev data can never make tests pass by accident.
+
+### `src/config.ts`
+- `DATABASE_URL` is required and must be a valid URL (`z.url()`).
+- `loadConfig()` returns `databaseUrl`: `TEST_DATABASE_URL` when `NODE_ENV=test`, otherwise `DATABASE_URL`. It throws if tests run without a test URL. This one function is the **only** place that decides which database to use, so there is no way for a test to quietly hit the dev database.
+
+### `src/db/schema.ts`
+Drizzle schemas are plain TypeScript. From them we get both the SQL migration (via drizzle-kit) and fully typed queries.
+
+Tables in this step:
+- `employees`: the HR roster. `email` is unique (natural key for upserts in Step 3). `github_login` is unique but nullable: two employees cannot claim the same GitHub account, but an employee may have none. `status` is limited to `active`/`terminated` with a **CHECK constraint**, so bad data is rejected by the database itself, not just by app code.
+- `github_members`: one row per org member. `login` is the primary key; `github_id` is also stored because logins can be renamed but ids never change.
+- `github_team_memberships`: composite primary key `(team_slug, login)`, so a person cannot be in the same team twice.
+- `github_repo_permissions`: composite primary key `(repo, login)` with the effective permission, limited by CHECK to GitHub's five levels.
+
+Tables for later features (findings, users, campaigns, audit log, webhook deliveries) are added in their own steps with their own migrations. That way the git history shows how the schema evolved, which is how real projects work.
+
+Why `text` + CHECK instead of Postgres `enum` types? Adding a value to a Postgres enum is awkward to roll back, while a CHECK constraint can be dropped and recreated in one migration.
+
+### Migrations: `drizzle.config.ts`, `drizzle/`, `src/db/migrate.ts`
+- `npm run db:generate` (drizzle-kit) compares `schema.ts` with the last snapshot in `drizzle/meta` and writes a new numbered SQL file. The SQL is committed and reviewed like code: you can read exactly what will run in production.
+- `runMigrations(url)` applies files that have not run yet and records them in `drizzle.__drizzle_migrations`, so running it twice is a no-op.
+- It opens **one** dedicated `pg.Client` and closes it in `finally`, so the migrate script exits cleanly and test setup does not leak connections.
+- `npm run db:migrate` targets dev, `npm run db:migrate:test` targets the test DB.
+
+### `src/db/client.ts`
+- `pg.Pool` with `max: 10`: connections are expensive to open (TCP + TLS + auth), so the pool keeps a few open and lends them to queries.
+- `connectionTimeoutMillis: 5000`: if the DB is unreachable, a query fails after 5 seconds instead of hanging forever, so `/healthz` answers quickly.
+- `pool.on("error", ...)`: **this was a real bug found in the smoke test.** When Postgres was stopped, the pool emitted an `error` event for its idle connections. In Node, an `error` event with no listener crashes the process. With the listener, the server stays up, `/healthz` returns 503 while the DB is down and 200 once it is back, with no restart.
+- `pingDb()` runs `select 1`, the cheapest query that proves the DB answers.
+
+### `src/app.ts`: dependency injection
+`createApp(deps)` now takes `{ pingDb }`. Production passes the real one; the test for the failure path passes a function that throws. This is dependency injection without a framework: just function arguments. It lets us test "database down" without actually stopping Postgres.
+
+`/healthz` returns `200 {status:"ok", db:"ok"}` or `503 {status:"degraded", db:"down"}`. 503 means "temporarily unable", which is what load balancers (Render included) look for to stop routing traffic to an instance.
+
+### `src/server.ts`
+On shutdown, after `server.close()` lets in-flight requests finish, `pool.end()` closes DB connections cleanly so Postgres does not see abrupt disconnects.
+
+### Tests
+- `vitest.config.ts` loads `.env`, sets `NODE_ENV=test` for workers (so `config.ts` picks the test DB), registers `globalSetup`, and sets `fileParallelism: false` because integration test files share one database.
+- `test/global-setup.ts` runs migrations on the test DB once before any test file.
+- `healthz.test.ts`: real DB returns 200, fake failing ping returns 503, unknown route returns 404.
+- `schema.test.ts`: the four tables exist after migrations, and the CHECK constraint rejects `status = 'on_holiday'`.
+- Each file calls `pool.end()` in `afterAll` so workers exit cleanly.
+
+### `.gitattributes`
+`* text=auto eol=lf` stores every text file with LF endings in git. Without it, Windows checkouts convert to CRLF and diffs fill with line-ending noise; CI on Linux would also see different bytes.
+
+### Known dev-only audit warning
+`npm audit` reports moderate advisories in an old `esbuild` pulled in by `drizzle-kit`. The advisory is about esbuild's dev server, which we never run, and drizzle-kit is a devDependency that is not installed in production. Accepted and documented rather than forcing a breaking downgrade.
+
+### Verification
+- `npm run db:up` starts Postgres and waits for healthy.
+- `npm run db:migrate` applies `0000_init.sql` to dev; tests migrate the test DB automatically.
+- `npm run typecheck`: passes. `npm test`: 5 of 5 pass.
+- Manual: `/healthz` returned 200; after `docker stop accesslens-postgres` it returned 503 without the process crashing; after `docker start` it returned 200 again.
+
+### Interview angles
+- **How do you run migrations safely?** Generated SQL is committed and reviewed, a migrations table makes them idempotent, and they run as a separate step before the app starts.
+- **Why both a CHECK constraint and app validation?** The DB is the last line of defense; any client, script or bug that bypasses app code still cannot write invalid data.
+- **What should a health check do?** Prove the dependencies the service needs actually work, answer fast, and use 503 so the platform can react.
+- **Tell me about a bug you found.** The unhandled `pool` `error` event: an outage of a dependency should degrade the service, not kill it.

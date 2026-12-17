@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: accesslens-postgres
+    environment:
+      POSTGRES_USER: accesslens
+      POSTGRES_PASSWORD: accesslens
+      POSTGRES_DB: accesslens
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Scripts here run once, the first time the data volume is created.
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U accesslens -d accesslens"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
