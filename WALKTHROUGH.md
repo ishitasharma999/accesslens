@@ -1074,3 +1074,33 @@ Three talking points on the hardest decisions, each as problem, what I did, the 
 Followed by likely interview questions with answers: GraphQL vs REST, authorization placement, password storage and enumeration, JWT pitfalls, zero-downtime migrations, concurrent decisions, snapshots, rate limits, PII and LLMs, testing external dependencies, real database in tests, database outages, scaling changes, and the most confusing bug.
 
 Both files describe what the code actually does; every claim is backed by a test or a verification step earlier in this walkthrough.
+
+---
+
+## Improvement: login brute-force protection
+
+Found during a review pass after the build: nothing limited password guessing on the `login` mutation.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `src/auth/lockout.ts` | `isLockedOut(db, email, now)` |
+| `src/graphql/schema.ts` | `login` checks the lockout first; locked attempts are audited as `auth.login_locked` |
+| `src/app.ts` | Per-IP rate limit on `/graphql`; `x-powered-by` disabled |
+| `src/db/schema.ts`, `drizzle/0009_audit_log_lookup_index.sql` | Index on `audit_log (action, entity_id, occurred_at)` |
+| `test/login-protection.test.ts` | Tests |
+
+### Design
+- **Per-email lockout**: 5 failed logins for one email within 15 minutes and further attempts for that email are refused with `TOO_MANY_ATTEMPTS` (HTTP 429) until the oldest failures leave the window. It is checked **before** the password, so a correct guess during the lockout does not get in.
+- **No new table**: failed logins are already recorded in the audit log (`auth.login_failed`, `entity_id` = email), so the lockout is a `count(*)` over the last 15 minutes. The new composite index `(action, entity_id, occurred_at)` makes that an index range scan instead of a table scan.
+- **Per-IP rate limit** on `/graphql` (300 requests per minute) as a coarse ceiling for all operations; the per-email lockout handles slow, distributed guessing against one account, the per-IP limit handles one client hammering many accounts.
+- Trade-off: an attacker can deliberately lock someone out for 15 minutes by failing on purpose. A short, self-expiring window keeps that a nuisance rather than a denial of service; the alternative (no lockout) lets passwords be guessed.
+- `app.disable("x-powered-by")`: stop announcing the framework in every response.
+- `isLockedOut` takes `now` as a parameter so the window expiry is tested without waiting 15 minutes (the audit log is append-only, so tests cannot backdate rows).
+
+### Tests
+Lockout after 5 failures even with the right password (and a `auth.login_locked` audit entry), other emails unaffected, expiry after the window, 429 past the per-IP GraphQL limit, no `X-Powered-By` header.
+
+### Verification
+`npm run typecheck`: passes. `npm test`: 155 of 155 pass.

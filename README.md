@@ -227,6 +227,7 @@ GitHub API calls are paginated (`Link` headers) and retried: `Retry-After` first
 ## Auth and roles
 
 - Passwords: **scrypt** with a per-password salt, parameters stored with the hash, `timingSafeEqual`. Login gives the same error and the same timing for unknown email and wrong password.
+- Brute force: after 5 failed logins for one email within 15 minutes, that email is locked out until the window passes (counted from the audit log, checked before the password). `/graphql` also has a per-IP rate limit.
 - Tokens: **JWT via jose**, HS256 pinned, issuer, audience and 1 hour expiry checked. The user is loaded on every request, so role changes and deletions apply immediately.
 - Roles enforced **in GraphQL resolvers**:
 

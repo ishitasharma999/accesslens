@@ -1,4 +1,5 @@
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
+import { rateLimit } from "express-rate-limit";
 import { createAuditRouter } from "./audit/router.js";
 import type { Db } from "./db/client.js";
 import type { LlmConfig } from "./graphql/context.js";
@@ -15,6 +16,7 @@ export interface AppDeps {
   webhookSecret?: string;
   github?: GithubTarget | null; // for webhook-triggered resyncs
   webhookRateLimitPerMinute?: number;
+  graphqlRateLimitPerMinute?: number;
   // Behind a proxy (Render), the client IP is in X-Forwarded-For. Only trust that
   // header when there really is a proxy, or clients could fake their IP to
   // dodge the rate limit.
@@ -26,6 +28,8 @@ export interface AppDeps {
 // Tests import this and call it through Supertest, no port needed.
 export function createApp(deps: AppDeps): Express {
   const app = express();
+  // Do not advertise the framework in every response header.
+  app.disable("x-powered-by");
   if (deps.trustProxy) {
     app.set("trust proxy", 1); // exactly one proxy hop in front of us
   }
@@ -44,7 +48,18 @@ export function createApp(deps: AppDeps): Express {
   // GraphQL before express.json() too: Yoga reads the request body itself, so it must see it
   // before any Express body parser consumes it.
   const graphql = createGraphqlHandler(deps.db, deps.jwtSecret, deps.llm ?? null);
-  app.use(graphql.graphqlEndpoint, graphql);
+  app.use(
+    graphql.graphqlEndpoint,
+    // Per-IP ceiling for the whole API; login has its own per-email lockout on top.
+    rateLimit({
+      windowMs: 60_000,
+      limit: deps.graphqlRateLimitPerMinute ?? 300,
+      standardHeaders: "draft-8",
+      legacyHeaders: false,
+      message: { errors: [{ message: "Too many requests", extensions: { code: "TOO_MANY_REQUESTS" } }] },
+    }),
+    graphql,
+  );
 
   app.use(express.json());
 

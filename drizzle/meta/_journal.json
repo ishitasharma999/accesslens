@@ -64,6 +64,13 @@
       "when": 1797537024431,
       "tag": "0008_audit_log_append_only",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797538106321,
+      "tag": "0009_audit_log_lookup_index",
+      "breakpoints": true
     }
   ]
 }

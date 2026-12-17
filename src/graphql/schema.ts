@@ -5,6 +5,7 @@ import { z } from "zod";
 import { requireRole } from "../auth/guards.js";
 import { signToken } from "../auth/jwt.js";
 import { recordAudit } from "../audit/log.js";
+import { isLockedOut, LOCKOUT_WINDOW_MS } from "../auth/lockout.js";
 import { authenticate, createUser } from "../auth/users.js";
 import { driftRuns, employees, findings, users, type DriftRule, type Severity, type UserRole } from "../db/schema.js";
 import type { GraphQLContext } from "./context.js";
@@ -214,6 +215,21 @@ export const schema = createSchema<GraphQLContext>({
 
       Mutation: {
         login: async (_parent, args: { email: string; password: string }, ctx) => {
+          // Brute-force protection: too many recent failures for this email and
+          // we stop checking passwords for it until the window passes. Checked
+          // before the password, so a correct guess during lockout does not work.
+          if (await isLockedOut(ctx.db, args.email)) {
+            await recordAudit(ctx.db, {
+              actor: "anonymous",
+              action: "auth.login_locked",
+              entityType: "user",
+              entityId: args.email.trim().toLowerCase(),
+            });
+            throw new GraphQLError(
+              `Too many failed attempts. Try again in ${LOCKOUT_WINDOW_MS / 60_000} minutes.`,
+              { extensions: { code: "TOO_MANY_ATTEMPTS", http: { status: 429 } } },
+            );
+          }
           const user = await authenticate(ctx.db, args.email, args.password);
           if (!user) {
             // Failed logins are recorded: repeated failures are a brute-force signal.
