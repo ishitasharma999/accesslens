@@ -18,9 +18,11 @@
     "db:down": "docker compose down",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/scripts/migrate.ts",
-    "db:migrate:test": "tsx src/scripts/migrate.ts --test"
+    "db:migrate:test": "tsx src/scripts/migrate.ts --test",
+    "roster:import": "tsx src/scripts/import-roster.ts"
   },
   "dependencies": {
+    "csv-parse": "^7.0.3",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
     "pg": "^8.23.1",

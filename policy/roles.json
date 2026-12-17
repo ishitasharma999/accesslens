@@ -1,0 +1,29 @@
+{
+  "roles": {
+    "engineer": {
+      "maxRepoPermission": "write",
+      "allowedTeams": ["engineering"],
+      "orgAdminAllowed": false
+    },
+    "senior_engineer": {
+      "maxRepoPermission": "maintain",
+      "allowedTeams": ["engineering", "on-call"],
+      "orgAdminAllowed": false
+    },
+    "engineering_manager": {
+      "maxRepoPermission": "admin",
+      "allowedTeams": ["engineering", "on-call", "leads"],
+      "orgAdminAllowed": true
+    },
+    "security_engineer": {
+      "maxRepoPermission": "triage",
+      "allowedTeams": ["security"],
+      "orgAdminAllowed": false
+    },
+    "contractor": {
+      "maxRepoPermission": "read",
+      "allowedTeams": [],
+      "orgAdminAllowed": false
+    }
+  }
+}

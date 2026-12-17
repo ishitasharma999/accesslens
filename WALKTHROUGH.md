@@ -206,3 +206,95 @@ On shutdown, after `server.close()` lets in-flight requests finish, `pool.end()`
 - **Why both a CHECK constraint and app validation?** The DB is the last line of defense; any client, script or bug that bypasses app code still cannot write invalid data.
 - **What should a health check do?** Prove the dependencies the service needs actually work, answer fast, and use 503 so the platform can react.
 - **Tell me about a bug you found.** The unhandled `pool` `error` event: an outage of a dependency should degrade the service, not kill it.
+
+---
+
+## Step 3: Roster CSV import and roles.json policy
+
+Goal: load the HR roster (who works here, in which role, still employed or not) and the access policy (what each role is allowed to have). These are the two "should" inputs; the GitHub sync in Step 4 is the "is". Drift = the difference.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `policy/roles.json` | Role to max repo permission, allowed teams, org admin allowed |
+| `data/roster.sample.csv` | Sample roster with fake company emails |
+| `src/policy/permissions.ts` | Permission levels and ranking (`exceeds`) |
+| `src/policy/roles.ts` | Loads and validates `roles.json` with zod |
+| `src/roster/parse.ts` | Parses and validates the CSV, collects every error with line numbers |
+| `src/roster/import.ts` | Applies the roster to the `employees` table in one transaction |
+| `src/scripts/import-roster.ts` | `npm run roster:import -- <file>` |
+| `test/helpers/db.ts` | `resetDb()` truncates tables between integration tests |
+| `test/roles-policy.test.ts`, `test/roster-parse.test.ts`, `test/roster-import.test.ts` | Tests |
+
+### `policy/roles.json`
+```json
+"engineer": { "maxRepoPermission": "write", "allowedTeams": ["engineering"], "orgAdminAllowed": false }
+```
+Policy is data, not code: security or compliance can change what a role may have through a reviewed pull request to one JSON file, with no code change. Each field feeds a drift rule in Step 5: `maxRepoPermission` drives PRIVILEGE_CREEP, `orgAdminAllowed` drives STALE_ADMIN, `allowedTeams` drives team-based creep.
+
+### `src/policy/permissions.ts`
+GitHub has five repo permission levels. They are stored in an array from lowest to highest, so the array index is the rank:
+```ts
+export const PERMISSION_LEVELS = ["read", "triage", "write", "maintain", "admin"] as const;
+```
+`as const` makes TypeScript treat the array as a fixed tuple of literal strings, so `Permission` is the union `"read" | "triage" | ...` derived from one source of truth. `exceeds(actual, allowed)` compares ranks. One list used by the zod schema, the DB CHECK constraint values and the drift engine means they cannot disagree.
+
+### `src/policy/roles.ts`
+- `parseRolesPolicy(json)` validates the structure with zod: every role needs all three fields, `maxRepoPermission` must be one of the five levels, and there must be at least one role.
+- `loadRolesPolicy(path)` reads the file and calls the parser. Splitting "read the file" from "validate the value" lets tests validate objects directly without temp files.
+- If the policy is invalid the app refuses to use it. A broken policy file silently allowing everything would be the worst possible failure for a security tool.
+
+### `src/roster/parse.ts`
+Responsibilities, in order:
+1. **Parse CSV with a real parser** (`csv-parse`). Splitting on commas breaks on `"Rao, Kavya"`; quoting rules are exactly the kind of thing not to hand-roll. `bom: true` strips the invisible byte-order mark Excel adds to UTF-8 files. Malformed CSV (an unclosed quote) is caught and returned as an error instead of crashing.
+2. **Check the header** exactly, so a reordered or renamed column fails loudly instead of putting emails into the name field.
+3. **Validate each row with zod**:
+   - email and GitHub login are trimmed and lowercased, because both are case-insensitive. Without this, `Asha@Example.com` and `asha@example.com` would be two employees.
+   - `status` must be `active` or `terminated`.
+   - `end_date` must be a real calendar date. The regex alone would accept `2026-02-30`; the check converts it to a `Date` and confirms it round-trips to the same string.
+   - GitHub login format is checked (letters, digits, single hyphens, max 39 characters, GitHub's own rules).
+   - Empty cells become `null`.
+   - A cross-field rule: a terminated employee must have an `end_date`.
+4. **Check the role exists in the policy.** This uses `Object.hasOwn(policy, role)`, not `role in policy`. `in` also looks up the prototype chain, so a role named `toString` or `constructor` would have been accepted. The first version used `in`; a test with role `toString` now guards against it.
+   The role check runs on the raw value even when other fields failed, so a row with a bad email **and** an unknown role reports both.
+5. **Cross-row checks**: duplicate emails and duplicate GitHub logins, reporting which earlier line had the value first.
+
+The return type is a discriminated union:
+```ts
+{ ok: true; rows: RosterRow[] } | { ok: false; errors: RosterError[] }
+```
+After checking `result.ok`, TypeScript knows which fields exist. Errors are values, not exceptions, because bad input is an expected outcome, not a bug. Every error is collected (not just the first) so HR fixes the file in one pass.
+
+### `src/roster/import.ts`
+The CSV is the **complete** roster, so the import makes the table match it exactly ("snapshot sync"):
+- emails in the file and in the table: updated
+- emails only in the file: inserted
+- emails only in the table: removed
+
+Key decisions:
+- **One transaction.** If anything fails, nothing changes. Tested by importing two rows that claim the same login: the unique constraint fails and the earlier delete is rolled back.
+- **Upsert with `ON CONFLICT (email) DO UPDATE`.** One statement inserts or updates each row; `excluded.*` refers to the values we tried to insert. This avoids a read-then-write race.
+- **Delete before upsert.** `github_login` is unique. If someone left and a new hire got the same login, inserting first would collide with the old row. Deleting the leavers first frees the login.
+- Inserted vs updated counts come from reading which emails already existed, inside the same transaction. A plain, explicit query instead of Postgres tricks.
+- Why delete leavers instead of keeping them? HR still lists terminated people with `status=terminated` and an `end_date` (that is what ORPHANED_ACCOUNT needs). Someone completely absent from HR's file is unknown to HR, and their GitHub account should show up as UNMAPPED.
+
+### `src/scripts/import-roster.ts`
+Loads the policy, parses the file, prints every error with its line number and exits with code 1 if invalid (nothing imported), otherwise imports and prints the summary. Exit codes matter: CI or a scheduled job can tell success from failure.
+
+### Tests
+- `resetDb()` truncates all tables before each integration test (`TRUNCATE ... RESTART IDENTITY CASCADE`), so tests do not depend on each other or on run order.
+- Parser unit tests (no database): normalization, quoted commas, wrong header, every error type with line numbers, duplicates in any letter case, wrong column count, malformed CSV, unknown role reported alongside other errors, `toString` as a role.
+- Policy tests: real file loads, unknown permission, missing field and empty roles rejected, permission ranking.
+- Import integration tests: the sample file imports, insert/update/remove counts, a freed login can be reused, and rollback on failure.
+
+### Verification
+- `npm run typecheck`: passes. `npm test`: 22 of 22 pass.
+- `npm run roster:import -- data/roster.sample.csv` twice: `5 inserted`, then `5 updated`.
+- A bad file was rejected with every problem listed and nothing imported.
+
+### Interview angles
+- **How do you make an import safe?** Validate everything first and report all errors, then apply in one transaction; partial imports are worse than none.
+- **Why lowercase emails and logins?** Identity matching is the core of the product; case differences would create false "unmapped" findings.
+- **Why is policy JSON and not code?** Non-engineers can change it through review, it is auditable, and it is validated at load time.
+- **A subtle bug you caught?** `in` vs `Object.hasOwn`: prototype keys like `toString` passed the role check.

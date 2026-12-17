@@ -1,0 +1,6 @@
+name,email,role,status,end_date,github_login
+Ishita Sharma,ishita@accesslens.example,engineering_manager,active,,ishitasharma999
+Harsh Sethi,harsh@accesslens.example,engineer,terminated,2026-11-30,ishitasharmahs
+Priya Nair,priya@accesslens.example,senior_engineer,active,,
+Arjun Mehta,arjun@accesslens.example,contractor,active,2027-03-31,
+"Rao, Kavya",kavya@accesslens.example,security_engineer,active,,
