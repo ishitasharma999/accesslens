@@ -2,9 +2,22 @@ import { config } from "./config.js";
 import { createApp } from "./app.js";
 import { db, pingDb, pool } from "./db/client.js";
 import { startScheduler, type Scheduler } from "./drift/scheduler.js";
+import { createGithubClient } from "./github/client.js";
 import { scheduledDriftJob } from "./jobs/scheduled-drift.js";
 
-const app = createApp({ db, pingDb, jwtSecret: config.JWT_SECRET });
+const github =
+  config.GITHUB_ORG && config.GITHUB_TOKEN
+    ? { octokit: createGithubClient(config.GITHUB_TOKEN), org: config.GITHUB_ORG }
+    : null;
+
+const app = createApp({
+  db,
+  pingDb,
+  jwtSecret: config.JWT_SECRET,
+  webhookSecret: config.GITHUB_WEBHOOK_SECRET,
+  github,
+  trustProxy: config.NODE_ENV === "production",
+});
 
 const server = app.listen(config.PORT, () => {
   console.log(`AccessLens listening on http://localhost:${config.PORT} (${config.NODE_ENV})`);

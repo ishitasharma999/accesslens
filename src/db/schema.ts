@@ -132,3 +132,23 @@ export const users = pgTable(
   },
   (t) => [check("users_role_check", sql`${t.role} in ('admin', 'reviewer', 'auditor')`)],
 );
+
+// ---------- GitHub webhooks (step 8) ----------
+
+// One row per delivery GitHub sends. delivery_id (the X-GitHub-Delivery header)
+// is the primary key, so the same delivery can only be recorded once: that is
+// the deduplication.
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    deliveryId: text("delivery_id").primaryKey(),
+    event: text("event").notNull(), // X-GitHub-Event, e.g. "member"
+    action: text("action"), // payload.action, e.g. "added"
+    status: text("status").notNull(), // 'received' | 'processed' | 'ignored' | 'failed'
+    attempts: integer("attempts").notNull().default(1),
+    error: text("error"),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+    processedAt: timestamp("processed_at", { withTimezone: true }),
+  },
+  (t) => [check("webhook_deliveries_status_check", sql`${t.status} in ('received', 'processed', 'ignored', 'failed')`)],
+);

@@ -21,6 +21,9 @@ const envSchema = z.object({
   // Signs login tokens. Long and random; generate with:
   // node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
+  // Shared secret configured on the GitHub org webhook. Optional: without it
+  // the webhook endpoint answers 503.
+  GITHUB_WEBHOOK_SECRET: z.string().optional().transform((v) => v || undefined),
   // Scheduled sync + drift. Defaults to on, except in tests.
   SCHEDULER_ENABLED: z.enum(["true", "false"]).optional(),
   DRIFT_INTERVAL_MINUTES: z.coerce.number().int().min(1).default(60),

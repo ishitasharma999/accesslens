@@ -619,3 +619,79 @@ Yoga serves the GraphiQL playground on `GET /graphql` for browsers, in every env
 - **Where does authorization live in GraphQL?** In resolvers, per field, because one request can touch many fields.
 - **How do you avoid leaking internals?** Error masking for unexpected errors, explicit codes for expected ones, and explicit row-to-API mapping so sensitive columns are never exposed.
 - **Tell me about a confusing bug.** The dual package hazard: same library loaded twice, `instanceof` silently false.
+
+---
+
+## Step 8: GitHub webhooks
+
+Goal: react to access changes within seconds instead of waiting for the hourly sync, without trusting anything that is not provably from GitHub, and without processing the same event twice.
+
+### Files added or changed
+
+| File | Purpose |
+| --- | --- |
+| `src/db/schema.ts`, `drizzle/0005_webhook_deliveries.sql` | `webhook_deliveries` table, `delivery_id` primary key |
+| `src/webhooks/signature.ts` | HMAC SHA-256 verification with `timingSafeEqual` |
+| `src/webhooks/router.ts` | `POST /webhooks/github`: rate limit, raw body, signature, dedupe, process |
+| `src/webhooks/handle-event.ts` | Maps each GitHub event to the smallest resync |
+| `src/github/targeted.ts` | `resyncRepo`, `resyncTeam`, `resyncMember` |
+| `src/github/snapshot.ts` | Split into small fetchers reused by full and targeted sync |
+| `src/app.ts`, `src/server.ts`, `src/config.ts` | Mount the router before body parsers, `trust proxy`, `GITHUB_WEBHOOK_SECRET` |
+| `test/webhooks.test.ts` | Tests |
+
+### The pipeline, in order (`src/webhooks/router.ts`)
+Each step is cheaper than the next, so bad requests are rejected as early and cheaply as possible.
+
+1. **Rate limit** (`express-rate-limit`, 120 requests per minute per IP). First because it costs almost nothing and protects the HMAC computation and database behind it from floods. Responses include standard `RateLimit` headers; over the limit returns `429`.
+2. **Raw body** (`express.raw`). The router is mounted **before** `express.json()`. The signature is computed over the exact bytes GitHub sent; if JSON were parsed and re-serialized, whitespace or key order could change and valid signatures would fail. A test proves it: the same JSON with different spacing is rejected. Body size is capped at 5 MB.
+3. **Signature** (`verifySignature`): GitHub sends `X-Hub-Signature-256: sha256=<hex>`, an HMAC SHA-256 of the body keyed with the shared webhook secret. We compute the same HMAC and compare with **`timingSafeEqual`** (constant time, so an attacker cannot discover the signature byte by byte from timing). Lengths are checked first because `timingSafeEqual` throws on different lengths. Invalid or missing: `401`, and **nothing is written**.
+4. **Headers and JSON**: `X-GitHub-Delivery` and `X-GitHub-Event` are required (`400` otherwise); invalid JSON is `400`.
+5. **Deduplicate** on `X-GitHub-Delivery` (see below).
+6. **Process** with a targeted resync, then record the outcome.
+
+### Deduplication with a primary key
+GitHub may deliver the same event more than once (retries after timeouts, manual "Redeliver" in the UI). `delivery_id` is the **primary key** of `webhook_deliveries`, and claiming a delivery is one statement:
+```sql
+INSERT INTO webhook_deliveries (...) VALUES (...)
+ON CONFLICT (delivery_id) DO UPDATE SET status = 'received', attempts = attempts + 1, error = null
+WHERE webhook_deliveries.status = 'failed'
+RETURNING delivery_id;
+```
+- New delivery: inserted, a row comes back, we process it.
+- Already processed (or being processed): the `WHERE` is false, no row comes back, we answer `200 {"status":"duplicate"}` without doing anything. `200` (not an error) because from GitHub's side the delivery was handled.
+- Previously **failed**: the row is claimed again and processed, so a manual redelivery after an outage actually retries.
+
+Why not "SELECT, then INSERT if missing"? Two copies arriving at the same moment would both see "missing". The primary key makes the database the referee: exactly one insert wins. A test fires three copies concurrently and asserts exactly one is processed.
+
+### Targeted resync (`src/webhooks/handle-event.ts`, `src/github/targeted.ts`)
+Webhook payloads say **what** changed but are not a reliable source of the **resulting** state (events can arrive out of order, and one change can affect effective permissions in ways the payload does not show). So instead of applying the payload, we **re-read the affected slice from GitHub** and replace it:
+- `member`, `team_add`, `repository` events: re-read that repo's collaborators (effective permissions) and replace that repo's rows.
+- `membership` (team member added or removed): re-read that team's members.
+- `organization` (`member_added`, `member_removed`, `member_invited`): re-read that person's membership. Not a member (404) or only invited: delete them and their team and repo rows. Otherwise upsert with their current role.
+- `ping` and everything else: recorded as `ignored`.
+
+Each resync reads first, then replaces only its slice in one transaction, the same pattern as the full sync, so other repos and teams are untouched (tested).
+
+### Outages: the full sync is the source of truth
+Webhooks are an optimization, not the source of truth. If the app was down, GitHub's delivery failed, a delivery was ignored, or an event type is not handled (e.g. a deleted repo, team permission changes), the next **scheduled full sync** (Step 5) rebuilds the whole snapshot and repairs everything. That is why a processing failure is recorded as `failed` with the error and answered with `500` (visible in GitHub's delivery log), but the system stays correct without anyone acting on it.
+
+### `trust proxy`
+On Render, requests reach the app through a proxy, so the client IP is in `X-Forwarded-For`. `app.set("trust proxy", 1)` (production only) tells Express to use it, so the rate limiter limits real clients instead of the proxy. It is **not** enabled locally: without a proxy, trusting that header would let any client fake its IP to dodge the limit.
+
+### Why answer synchronously?
+The resync is one or two small GitHub calls, well within GitHub's 10-second webhook timeout. Processing inline means the HTTP status reflects the real outcome. At larger scale this would become "store and acknowledge, process from a queue", and the `webhook_deliveries` table is already the shape of that queue.
+
+### Tests (`test/webhooks.test.ts`)
+Signature unit tests (right, wrong secret, wrong length, missing, wrong algorithm prefix); 401 with nothing recorded; raw-bytes test; 503 when not configured; each event type resyncs the right slice using the fake GitHub; removal deletes member, team and repo rows; sequential duplicate processed once (and GitHub called once); concurrent duplicates processed once; failed then redelivered is reprocessed with `attempts = 2`; `ping` and unknown events recorded as ignored; 429 with `RateLimit` headers; 400 for missing headers and invalid JSON.
+
+### Verification
+- `npm run typecheck`: passes. `npm test`: 106 of 106 pass.
+- Manual against the running server with the real secret from `.env`: a signed `ping` returned `200 ignored`, the same delivery id again returned `200 duplicate`, a bad signature returned `401`.
+- The live GitHub org webhook is registered after deploy (Step 13), pointing at the public URL.
+
+### Interview angles
+- **How do you verify a webhook?** HMAC over the raw body with a shared secret, constant-time comparison, reject before any side effect.
+- **How do you handle duplicates?** Idempotency key (`X-GitHub-Delivery`) as a primary key; the database arbitrates races; failed deliveries can be reclaimed.
+- **Why re-fetch instead of applying the payload?** Ordering and effective-permission semantics; re-reading converges to the truth.
+- **What if webhooks are missed?** The scheduled full sync is the source of truth; webhooks only make detection faster.
+- **Why rate limit a webhook endpoint, and why does `trust proxy` matter?** It is public; limiting must be by the real client IP, which behind a proxy comes from `X-Forwarded-For`, which must only be trusted when a proxy exists.
