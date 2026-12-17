@@ -1049,3 +1049,28 @@ On a paid instance (always on) or with several instances, nothing changes: advis
 3. Wait for the deploy and check `/healthz` on the public URL.
 4. Create the first admin (`npm run user:create`) against the production database.
 5. Register the GitHub org webhook (`member`, `membership`, `organization`, `repository`, `team_add` events) pointing at `https://<service>/webhooks/github` with the webhook secret.
+
+---
+
+## Step 14: README and interview notes
+
+### `README.md`
+Written for someone opening the repo for the first time (a recruiter, an interviewer, a reviewer):
+- what the product does and why SOC 2 needs it, with a CI badge;
+- a **Mermaid architecture diagram** (GitHub renders Mermaid in Markdown natively): sources, the webhook path, sync, scheduler, drift engine, GraphQL, review workflow, audit log, LLM path, and which endpoints are REST vs GraphQL;
+- a **Mermaid ER diagram** of the data model with keys and the main constraints;
+- the **drift rules** as a table (condition, resource, severity), plus how scheduled runs stay correct (advisory lock, run keys, retries) and the expand/contract severity migration;
+- the **review workflow** rules;
+- the **hash-chain design** (formula, canonical JSON, fork prevention, trigger vs detection, verify endpoint, the truncation limitation);
+- the **redaction approach** for the LLM feature (pseudonyms, the `callModel` guard, the leak test);
+- **webhooks**: the order of checks, deduplication by delivery id, targeted resync, and how outages are covered by the full sync;
+- auth and a role matrix, local setup commands, deployment and CI notes.
+
+### `INTERVIEW.md`
+Three talking points on the hardest decisions, each as problem, what I did, the detail that matters, and the trade-off:
+1. a scheduled job that is correct with any number of instances;
+2. a tamper-evident audit log;
+3. webhooks for speed with the full sync as the source of truth.
+Followed by likely interview questions with answers: GraphQL vs REST, authorization placement, password storage and enumeration, JWT pitfalls, zero-downtime migrations, concurrent decisions, snapshots, rate limits, PII and LLMs, testing external dependencies, real database in tests, database outages, scaling changes, and the most confusing bug.
+
+Both files describe what the code actually does; every claim is backed by a test or a verification step earlier in this walkthrough.
