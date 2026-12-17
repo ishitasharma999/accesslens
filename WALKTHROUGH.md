@@ -1147,3 +1147,19 @@ A 5 KB email is rejected and the audit log stays empty; a 5 KB password is rejec
 
 ### Verification
 `npm run typecheck`: passes. `npm test`: 159 of 159 pass.
+
+---
+
+## Improvement: end-to-end test of the whole product
+
+`test/e2e.test.ts` runs the product the way it is used, in order, sharing one database:
+1. Import the real `data/roster.sample.csv` with the real `policy/roles.json`.
+2. Sync a GitHub org (faked at the HTTP level, so the real Octokit client, pagination and retry code run).
+3. Run drift: exactly two findings, the leaver still in the org (`ORPHANED_ACCOUNT`) and the unknown contractor (`UNMAPPED_ACCOUNT`); the manager's admin rights are allowed by policy and produce nothing.
+4. Through GraphQL only: create a campaign (9 frozen grants), the reviewer decides every item, the admin closes it (4 approved, 5 revoked).
+5. `GET /audit/verify` is valid, and the log contains every expected action from user creation to campaign closing.
+
+Unit and integration tests prove each part; this proves the parts fit together (for example, that the roster lowercases logins the same way the sync does, or that the campaign snapshot sees what the sync wrote). It passed on the first run.
+
+### Verification
+`npm test`: 164 of 164 pass.
