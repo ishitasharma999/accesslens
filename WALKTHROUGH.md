@@ -362,7 +362,7 @@ Tests cover: `Retry-After`, rate-limit reset, exponential backoff ranges, no ret
 ### Verification
 - `npm run typecheck`: passes. `npm test`: 35 of 35 pass.
 - `npm run github:sync` without credentials exits with code 1 and a clear message.
-- A run against the real test org is pending its creation (`GITHUB_ORG`, `GITHUB_TOKEN`).
+- Real run (2026-12-18) against the test org `accesslens-test-ishita` (2 private repos, team `platform`, 1 member plus a pending invite): "1 members, 1 team memberships, 2 repo permissions". The drift run that followed opened 1 finding.
 
 ### Interview angles
 - **How do you handle rate limits?** Respect `Retry-After` first, then `x-ratelimit-remaining`/`reset`, exponential backoff with jitter for transient errors, never retry permanent errors, and cap total wait.
