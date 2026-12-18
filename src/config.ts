@@ -29,6 +29,8 @@ const envSchema = z.object({
   ANTHROPIC_API_KEY: z.string().optional().transform((v) => v || undefined),
   ANTHROPIC_MODEL: z.string().default("claude-haiku-5-5"),
   // Scheduled sync + drift. Defaults to on, except in tests.
+  // Email of an AUDITOR account the home page hands out as a one-click demo. Unset = no demo.
+  DEMO_USER_EMAIL: z.string().optional().transform((v) => v || undefined),
   SCHEDULER_ENABLED: z.enum(["true", "false"]).optional(),
   DRIFT_INTERVAL_MINUTES: z.coerce.number().int().min(1).default(60),
 });

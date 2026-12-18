@@ -4,7 +4,7 @@
 
 An access review and privilege drift engine for GitHub organizations.
 
-**Live:** https://accesslens-1w0t.onrender.com ([GraphiQL](https://accesslens-1w0t.onrender.com/graphql), [health](https://accesslens-1w0t.onrender.com/healthz)). Free tier: the first request after a quiet period takes up to a minute while the service wakes up.
+**Live:** https://accesslens-1w0t.onrender.com. The home page explains the project in plain language and has a **one-click read-only demo**: start a session, see the findings, ask the AI to explain one, and verify the audit log, no account or GraphQL knowledge needed. Developers can use [GraphiQL](https://accesslens-1w0t.onrender.com/graphql), which opens with example queries. Free tier: the first request after a quiet period takes up to a minute while the service wakes up.
 
 SOC 2 asks companies to review periodically who has access to what. AccessLens syncs who actually has access to a GitHub org, compares it with the HR roster and a role policy, flags **orphaned accounts** (people who left but still have access), **unmapped accounts**, **privilege creep** and **stale admins**, runs a reviewer **approve/revoke workflow**, and records everything in a **tamper-evident audit log**. An optional LLM feature explains a finding in plain language without any personal data leaving the server.
 

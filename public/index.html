@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AccessLens: who has access, and should they?</title>
+  <meta name="description" content="AccessLens finds access problems in a GitHub organization by comparing who actually has access with the HR roster and a role policy.">
+  <link rel="stylesheet" href="/assets/guide.css">
+  <script src="/assets/guide.js" defer></script>
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap">
+      <p class="eyebrow">Access review and privilege drift engine</p>
+      <h1>AccessLens</h1>
+      <p class="lead">Who has access to your GitHub organization, and <em>should</em> they? AccessLens checks automatically, every hour.</p>
+      <div class="hero-actions">
+        <a class="btn primary" href="#try">Try the live demo</a>
+        <a class="btn" href="https://github.com/ishitasharma999/accesslens">Source code on GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section aria-labelledby="why">
+      <h2 id="why">The problem</h2>
+      <p>Companies that handle customer data (and want a SOC 2 report) must regularly prove that only the right people can reach their code. In practice access piles up: people change roles and keep old permissions, someone leaves but their GitHub account is still in the organization, a contractor stays an admin long after the project ended.</p>
+      <p>Checking this by hand means comparing spreadsheets. AccessLens does the comparison continuously, explains each problem, lets a reviewer decide what happens, and keeps a record that cannot be quietly edited.</p>
+    </section>
+
+    <section aria-labelledby="how">
+      <h2 id="how">How it works</h2>
+      <ol class="steps">
+        <li>
+          <h3>What should be true</h3>
+          <p>An <strong>HR roster</strong> (who works here, in which role, still employed or not) and a <strong>role policy</strong> (for example: engineers may write to repositories but may not be organization admins).</p>
+        </li>
+        <li>
+          <h3>What is actually true</h3>
+          <p>A <strong>GitHub sync</strong> reads every member, team and repository permission of the organization with a read-only token. GitHub <strong>webhooks</strong> report changes as they happen.</p>
+        </li>
+        <li>
+          <h3>Compare: the drift check</h3>
+          <p>Every hour the two sides are compared. Each difference becomes a <strong>finding</strong> with a severity. Findings that get fixed are resolved automatically; ones that come back are reopened.</p>
+        </li>
+        <li>
+          <h3>Decide: access reviews</h3>
+          <p>An admin starts a <strong>review campaign</strong>. Each reviewer approves or revokes the access assigned to them, with a written reason.</p>
+        </li>
+        <li>
+          <h3>Prove it: the audit log</h3>
+          <p>Every login, decision and change is written to an <strong>audit log</strong> where each entry contains a fingerprint of the previous one. Editing any old entry breaks the chain, and a check finds exactly where.</p>
+        </li>
+        <li>
+          <h3>Explain it: AI, without personal data</h3>
+          <p>Ask Claude to explain a finding in plain language. Names, emails and GitHub logins are swapped for placeholders like <code>USER_3</code> before anything leaves the server.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section aria-labelledby="rules">
+      <h2 id="rules">The four kinds of problems it finds</h2>
+      <div class="cards">
+        <article class="card">
+          <span class="chip critical">Orphaned account</span>
+          <p>The person has <strong>left the company</strong> but their account still has access.</p>
+          <p class="example">Example: an engineer whose end date was last month can still push code.</p>
+        </article>
+        <article class="card">
+          <span class="chip high">Unmapped account</span>
+          <p>A GitHub account that matches <strong>nobody in the HR roster</strong>, so no one can say who owns it.</p>
+          <p class="example">Example: an old shared bot account, or a personal account added "temporarily".</p>
+        </article>
+        <article class="card">
+          <span class="chip medium">Privilege creep</span>
+          <p><strong>More access than the role allows</strong>: a higher repository permission, or a team the role should not be in.</p>
+          <p class="example">Example: an engineer who is admin on the payments repository.</p>
+        </article>
+        <article class="card">
+          <span class="chip high">Stale admin</span>
+          <p>Still an <strong>organization owner</strong>, although their current role does not allow it.</p>
+          <p class="example">Example: someone who moved from engineering manager to engineer.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="try" aria-labelledby="try-title" class="try">
+      <h2 id="try-title">Try it</h2>
+      <p>This demo watches a real test GitHub organization. The demo account is an <strong>auditor</strong>: it can look at everything but cannot change anything.</p>
+
+      <div class="panel">
+        <div class="panel-step">
+          <span class="num" aria-hidden="true">1</span>
+          <div>
+            <h3>Start a demo session</h3>
+            <p class="muted">Logs you in as the read-only demo auditor. No password needed.</p>
+            <button type="button" class="btn primary" id="start-demo">Start demo</button>
+            <p class="status" id="session-status" role="status"></p>
+          </div>
+        </div>
+
+        <div class="panel-step" data-needs-session>
+          <span class="num" aria-hidden="true">2</span>
+          <div>
+            <h3>See what it found</h3>
+            <p class="muted">The open findings from the latest drift check.</p>
+            <button type="button" class="btn" id="load-findings" disabled>Show findings</button>
+            <div id="findings" class="results" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <div class="panel-step" data-needs-session>
+          <span class="num" aria-hidden="true">3</span>
+          <div>
+            <h3>Ask the AI to explain one</h3>
+            <p class="muted">Click <strong>Explain</strong> next to a finding. It takes a few seconds. The model looks up the facts it needs with two tools, and never sees real names.</p>
+            <div id="explanation" class="results" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <div class="panel-step" data-needs-session>
+          <span class="num" aria-hidden="true">4</span>
+          <div>
+            <h3>Check the audit log is intact</h3>
+            <p class="muted">Recomputes every fingerprint in the chain, including the entry your demo session just added.</p>
+            <button type="button" class="btn" id="verify-audit" disabled>Verify audit log</button>
+            <div id="audit" class="results" aria-live="polite"></div>
+          </div>
+        </div>
+      </div>
+      <p class="note">The free server sleeps when nobody uses it. If the first click is slow, give it up to a minute to wake up.</p>
+    </section>
+
+    <section aria-labelledby="roles">
+      <h2 id="roles">Who can do what</h2>
+      <table class="roles">
+        <thead><tr><th scope="col">Role</th><th scope="col">Can</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Admin</th><td>Everything: create users, start review campaigns, see all data.</td></tr>
+          <tr><th scope="row">Reviewer</th><td>See findings and decide (approve or revoke) the review items assigned to them.</td></tr>
+          <tr><th scope="row">Auditor</th><td>Read only: findings, drift runs, the HR roster, and the audit log check. This is the demo account.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section aria-labelledby="dev">
+      <h2 id="dev">For developers</h2>
+      <ul class="links">
+        <li><a href="/graphql">GraphQL playground</a>: the full API, with example queries ready to run.</li>
+        <li><a href="/healthz">/healthz</a>: is the server up, and can it reach the database?</li>
+        <li><a href="https://github.com/ishitasharma999/accesslens#readme">README</a>: architecture and data model diagrams.</li>
+        <li><a href="https://github.com/ishitasharma999/accesslens/blob/main/WALKTHROUGH.md">WALKTHROUGH</a>: every file and design decision, step by step.</li>
+      </ul>
+      <p class="stack">Node.js 22, TypeScript, Express 5, GraphQL Yoga, PostgreSQL 17 (Neon), Drizzle ORM, Octokit, Vitest, GitHub Actions, Render.</p>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <p>AccessLens is a portfolio project by Ishita Sharma. The demo data comes from a test GitHub organization, not a real company.</p>
+  </footer>
+</body>
+</html>

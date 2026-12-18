@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { db, pool } from "../src/db/client.js";
 import { auditLog, employees, findings } from "../src/db/schema.js";
@@ -59,6 +59,21 @@ describe("Pseudonymizer", () => {
 
   it("matches case-insensitively but only whole words", () => {
     expect(p.redact("ANN signed the annual report")).toBe("USER_1 signed the annual report");
+  });
+
+  it("does not treat a name part that is a word of our own prompt as identifying", () => {
+    const own = new Pseudonymizer(
+      [{ name: "Prod Admin", email: "ops@example.com" }, { name: "Policy Smith", login: "psmith" }],
+      "Explain whether org admin is allowed by the role policy.",
+    );
+    // "admin" and "policy" stay untouched in our own text...
+    expect(own.redact("whether org admin is allowed by the role policy")).toBe("whether org admin is allowed by the role policy");
+    expect(own.knownValues()).not.toContain("admin");
+    expect(own.knownValues()).not.toContain("policy");
+    // ...but the full names, the other name parts, emails and logins are still protected.
+    expect(own.redact("Prod Admin, ops@example.com, Policy Smith, Smith, psmith, prod")).toBe(
+      "USER_1, USER_1, USER_2, USER_2, USER_2, USER_1",
+    );
   });
 
   it("maps pseudonyms back to logins for the human reader", () => {
@@ -170,6 +185,23 @@ describe("explainRisk with a mocked model", () => {
 
     await explainRisk({ db, client: llm, model: "m", policy, actor: "user:1" }, finding.id);
     assertNoPii(llm.requests);
+  });
+
+  it("still works when an app user's name contains a word of the prompt (the Prod Admin incident)", async () => {
+    // In production an admin named "Prod Admin" made every request look like a leak,
+    // because "admin" is in the system prompt and tool descriptions.
+    await userWithToken("admin", "ops@example.com");
+    await db.execute(sql`update users set name = 'Prod Admin' where email = 'ops@example.com'`);
+    const finding = await creepFinding();
+    const llm = scriptedLlm();
+
+    const result = await explainRisk({ db, client: llm, model: "m", policy, actor: "user:1" }, finding.id);
+
+    expect(llm.requests).toHaveLength(3);
+    assertNoPii(llm.requests);
+    // The admin's full name and email are still guarded: neither was sent.
+    expect(findKnownPii(JSON.stringify(llm.requests), ["prod admin", "ops@example.com", "prod"])).toBeNull();
+    expect(result.toolCalls).toEqual(["get_user_access", "get_role_policy"]);
   });
 
   it("an unknown pseudonym from the model gets an error tool result, not a crash", async () => {

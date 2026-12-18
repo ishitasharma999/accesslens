@@ -29,7 +29,13 @@ export class Pseudonymizer {
   private readonly pseudonymByLogin = new Map<string, string>();
   private readonly loginByPseudonym = new Map<string, string>();
 
-  constructor(people: Person[]) {
+  // ownText: text we wrote ourselves and always send (system prompt, tool
+  // definitions). A single part of a name that is also a word in that text
+  // ("Admin", "Policy", "Role") is not treated as identifying on its own:
+  // redacting it would mangle our own prompt, and the leak guard would refuse
+  // every request for everyone. Full names, emails and logins are always kept.
+  constructor(people: Person[], ownText = "") {
+    const ownWords = new Set(ownText.toLowerCase().split(/[^\p{L}\p{N}_]+/u));
     const seen = new Set<string>();
     let next = 1;
 
@@ -39,12 +45,13 @@ export class Pseudonymizer {
       const existing = login ? this.pseudonymByLogin.get(login) : undefined;
       const pseudonym = existing ?? `USER_${next++}`;
 
+      const nameParts = (person.name ?? "").split(/[\s,]+/).filter((part) => !ownWords.has(part.toLowerCase()));
       const values = [
         person.email,
         login,
         person.name,
         // Each part of a name too: a first name alone identifies people in a small company.
-        ...(person.name ?? "").split(/[\s,]+/),
+        ...nameParts,
       ];
       for (const raw of values) {
         const value = raw?.trim().toLowerCase();

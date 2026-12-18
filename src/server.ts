@@ -24,6 +24,7 @@ const app = createApp({
   github,
   trustProxy: config.NODE_ENV === "production",
   llm,
+  demoUserEmail: config.DEMO_USER_EMAIL,
 });
 
 const server = app.listen(config.PORT, () => {

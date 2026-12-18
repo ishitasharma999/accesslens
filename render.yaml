@@ -34,5 +34,8 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
+      # Read-only auditor handed out by the home page demo.
+      - key: DEMO_USER_EMAIL
+        sync: false
       - key: DRIFT_INTERVAL_MINUTES
         value: "60"

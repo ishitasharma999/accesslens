@@ -77,11 +77,15 @@ async function buildPseudonymizer(db: Db): Promise<Pseudonymizer> {
   const teamLogins = await db.select({ login: githubTeamMemberships.login }).from(githubTeamMemberships);
   const appUsers = await db.select({ name: users.name, email: users.email }).from(users);
 
-  return new Pseudonymizer([
-    ...roster.map((e) => ({ name: e.name, email: e.email, login: e.githubLogin })),
-    ...[...members, ...repoLogins, ...teamLogins].map((m) => ({ login: m.login })),
-    ...appUsers,
-  ]);
+  return new Pseudonymizer(
+    [
+      ...roster.map((e) => ({ name: e.name, email: e.email, login: e.githubLogin })),
+      ...[...members, ...repoLogins, ...teamLogins].map((m) => ({ login: m.login })),
+      ...appUsers,
+    ],
+    // Our own prompt text: words in it are never redacted as name parts.
+    SYSTEM_PROMPT + JSON.stringify(TOOLS),
+  );
 }
 
 async function runTool(

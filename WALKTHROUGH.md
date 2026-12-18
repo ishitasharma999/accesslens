@@ -1178,3 +1178,72 @@ Unit and integration tests prove each part; this proves the parts fit together (
 
 ### Verification
 `npm test`: 164 of 164 pass.
+
+---
+
+## Improvement: home page guide and one-click demo
+
+Before this, opening the live URL returned `{"error":"not_found"}`. A visitor (a recruiter, an interviewer) had no idea what the project does, and trying it meant learning GraphQL and having an account. Now `/` explains the project and lets anyone try it in four clicks.
+
+### Files added or changed
+| File | Purpose |
+| --- | --- |
+| `public/index.html` | The guide: the problem, how it works in six steps, the four drift rules with examples, roles, the "Try it" panel, developer links |
+| `public/assets/guide.css` | Styling, light and dark mode, readable on a phone |
+| `public/assets/guide.js` | The "Try it" panel: start a demo session, list findings, explain one, verify the audit log |
+| `src/demo/router.ts` | `GET /demo` (is a demo configured?) and `POST /demo/session` (issue a token for the demo auditor) |
+| `src/graphql/default-query.ts` | What GraphiQL shows on first open: a short guide and four named example operations |
+| `src/app.ts` | Serves `/` with a strict Content-Security-Policy, `/assets/*` as static files, mounts `/demo` |
+| `src/config.ts`, `src/server.ts`, `render.yaml`, `.env.example` | New optional `DEMO_USER_EMAIL` |
+| `test/landing.test.ts` | 7 tests: page, assets, no directory listing or path traversal, GraphiQL guide, demo on and off, demo refuses non-auditors |
+
+### No build step, no framework
+The page is one HTML file, one CSS file and one small JS file. A React build would add a toolchain, a second `package.json` worth of dependencies and a build step in CI for a page with four buttons. Plain files are served by `express.static` and are readable by anyone opening the repo.
+
+### The demo session: no password on the page
+The obvious version prints a demo email and password on the page. That has two problems: anyone can lock the account out by typing wrong passwords on purpose (the login lockout from the brute-force protection works per email), and the password ends up in screenshots and caches forever.
+
+Instead `POST /demo/session` looks up the user named by `DEMO_USER_EMAIL` and signs a normal JWT for it. The visitor never sees a password, so there is nothing to guess or leak. Every session is written to the audit log as `auth.demo_session`, which is also why step 4 of the panel shows the log growing.
+
+### Read-only by construction
+The endpoint refuses (`503 demo_unavailable`) unless the configured user exists **and is an auditor**. If someone sets `DEMO_USER_EMAIL` to an admin by mistake, the public does not get admin rights: the safe outcome is enforced in code, not left to configuration. Tested for admin, reviewer and a missing user. Auditors can read findings, runs, the roster and the audit check, and ask for explanations, but every write (users, campaigns, decisions) answers `FORBIDDEN`.
+
+### Cost stays bounded
+All visitors share the one demo user, so they share its quota of 20 explanations per hour. On top of that the Anthropic workspace has a $5 monthly limit. A busy day for the demo costs cents, and the worst case is the limit.
+
+### Content-Security-Policy on the page
+`script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'`, and more. The page loads only its own files and only talks to this server, so even if a value from GitHub or from the model contained markup, the browser would refuse to run injected script. `guide.js` also never uses `innerHTML`: every value goes in with `textContent`, and the model's `**bold**` and `` `code` `` are turned into elements, not parsed as HTML. Two layers, because either one alone can be undone by a future edit.
+
+### Static files safely
+`express.static` is mounted on `/assets` only, with `index: false` so a folder is never listed. Tests request `/assets/..%2Findex.html` and `/assets/..%2F..%2Fpackage.json` and get 404: the static middleware normalizes paths and refuses to leave its folder.
+
+### Paths that work in tests and in production
+`new URL("../public/", import.meta.url)` resolves relative to the module file itself. From `src/app.ts` (tests, `tsx`) and from `dist/app.js` (production) both land on the repository's `public/` folder, without depending on the current working directory.
+
+### Verification
+- `npm run typecheck`, `npm run build`: pass. `npm test`: 173 of 173 pass.
+- Manual, on a local production build with a demo auditor: started the demo, listed findings, got a real AI explanation, verified the audit log (intact, including the new demo session entries).
+
+### Interview angles
+- **Why not just publish demo credentials?** Lockout abuse and leakage; a server-issued session for a fixed read-only user has neither problem.
+- **How do you stop a configuration mistake from becoming a security hole?** The endpoint checks the role itself and fails closed.
+- **XSS on a page that shows model output?** No `innerHTML`, plus a strict CSP: defense in depth.
+
+---
+
+## Improvement: name parts that are words of our own prompt
+
+Testing the demo locally hit the same `PII_BLOCKED` as the production incident in Step 13, this time because the local admin's name also contained "Admin". Renaming users fixes one database, not the design: any user named, say, "Policy" or "Role" would switch the AI feature off for everyone.
+
+### The rule
+`Pseudonymizer` now takes our own fixed text (system prompt plus tool definitions). A **single part** of a name that is also a word in that text is not treated as identifying on its own. Full names, emails, logins and all other name parts are protected exactly as before.
+
+Why this is safe: the guard exists to stop data about people from reaching the model. Our own prompt is written by us and contains no one's data, so a word that already appears in it cannot reveal anything by appearing again. Redacting it would also have mangled the prompt ("whether org USER_4 is allowed").
+
+### Tests (`test/llm.test.ts`)
+- Unit: with names "Prod Admin" and "Policy Smith", "admin" and "policy" are not known values and our text passes through unchanged, while "Prod Admin", "prod", "Policy Smith", "Smith", the email and the login are all still replaced.
+- Integration: an app user renamed to "Prod Admin" through raw SQL; `explainRisk` completes the full three-turn tool loop, nothing personal is sent, and the full name and email are still absent from every request.
+
+### Verification
+`npm test`: 173 of 173 pass. Locally, the Explain button that failed before now returns an explanation.
+
