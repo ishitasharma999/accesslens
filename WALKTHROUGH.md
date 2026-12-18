@@ -1277,3 +1277,10 @@ Loads the sample, runs drift, and checks the exact list of 7 findings, that the 
 
 ### Interview angle
 "The demo data goes through the same import and snapshot code as production data, and a test pins the expected findings, so the demo cannot silently drift from what the engine does."
+
+## Improvement: a menu bar on the home page
+
+A visitor who clicked "Try the live demo" landed in the middle of a long page with no sign that other sections existed. Now a menu bar stays at the top (`position: sticky`): the brand link goes back to the top, and one link per section. A small scroll listener in `guide.js` highlights the section on screen (`aria-current`), so you always know where you are.
+
+### Cache busting
+`/assets` is served with `maxAge: 1h`, so a returning visitor got the new HTML with the old CSS and saw an unstyled menu. The asset links now carry `?v=2`; a changed URL is a new cache entry, so browsers fetch it at once. Bump the number whenever `guide.css` or `guide.js` changes. (The alternative, a content hash in the file name, needs a build step this page deliberately does not have.)
