@@ -148,7 +148,25 @@ async function verifyAudit() {
   }
 }
 
+// Highlight the menu link of the section currently on screen.
+function trackCurrentSection() {
+  const links = [...document.querySelectorAll(".topnav ul a")];
+  const targets = links.map((a) => document.getElementById(a.getAttribute("href").slice(1))).filter(Boolean);
+  const update = () => {
+    // The last section whose heading has scrolled past the top third of the window.
+    let current = null;
+    for (const t of targets) if (t.getBoundingClientRect().top < window.innerHeight / 3) current = t;
+    for (const a of links) {
+      if (current && a.getAttribute("href") === `#${current.id}`) a.setAttribute("aria-current", "true");
+      else a.removeAttribute("aria-current");
+    }
+  };
+  window.addEventListener("scroll", update, { passive: true });
+  update();
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
+  trackCurrentSection();
   document.querySelectorAll("[data-needs-session]").forEach((s) => s.classList.add("locked"));
   document.getElementById("start-demo").addEventListener("click", startDemo);
   document.getElementById("load-findings").addEventListener("click", loadFindings);
