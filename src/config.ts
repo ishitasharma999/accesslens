@@ -27,7 +27,7 @@ const envSchema = z.object({
   // LLM risk explanations (step 11). Optional: without a key the feature answers
   // "not configured" and everything else works.
   ANTHROPIC_API_KEY: z.string().optional().transform((v) => v || undefined),
-  ANTHROPIC_MODEL: z.string().default("claude-opus-5-5"),
+  ANTHROPIC_MODEL: z.string().default("claude-haiku-5-5"),
   // Scheduled sync + drift. Defaults to on, except in tests.
   SCHEDULER_ENABLED: z.enum(["true", "false"]).optional(),
   DRIFT_INTERVAL_MINUTES: z.coerce.number().int().min(1).default(60),

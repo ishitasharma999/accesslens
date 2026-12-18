@@ -157,7 +157,7 @@ export async function explainRisk(deps: ExplainDeps, findingId: number): Promise
         system: SYSTEM_PROMPT,
         tools: TOOLS,
         messages,
-        // Thinking is always on for this model; effort set explicitly.
+        // Adaptive thinking is on by default; effort set explicitly.
         output_config: { effort: "medium" },
         // If a safety classifier declines, the API retries on a fallback model in the same call.
         betas: ["server-side-fallback-2026-07-01"],

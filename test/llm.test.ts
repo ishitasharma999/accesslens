@@ -140,7 +140,7 @@ describe("explainRisk with a mocked model", () => {
     const finding = await creepFinding();
     const llm = scriptedLlm();
 
-    const result = await explainRisk({ db, client: llm, model: "claude-opus-5-5", policy, actor: "user:1" }, finding.id);
+    const result = await explainRisk({ db, client: llm, model: "claude-haiku-5-5", policy, actor: "user:1" }, finding.id);
 
     // THE leak test: nothing in any of the 3 requests contains a name, email or login.
     expect(llm.requests).toHaveLength(3);
@@ -156,7 +156,7 @@ describe("explainRisk with a mocked model", () => {
 
     // Request shape: model, tools are strict, fallback enabled.
     const first = llm.requests[0]!;
-    expect(first.model).toBe("claude-opus-5-5");
+    expect(first.model).toBe("claude-haiku-5-5");
     expect(first.tools?.every((t) => "strict" in t && t.strict === true)).toBe(true);
     expect(first.fallbacks).toBe("default");
   });
@@ -210,7 +210,7 @@ describe("explainFindingRisk mutation", () => {
   it("returns the explanation for a logged-in reviewer and refuses anonymous callers", async () => {
     const [f] = await db.select().from(findings).where(eq(findings.rule, "PRIVILEGE_CREEP"));
     const llm = new FakeLlm([() => ({ content: [text("Reduce to write.")], stop_reason: "end_turn" })]);
-    const app = testApp({ llm: { client: llm, model: "claude-opus-5-5" } });
+    const app = testApp({ llm: { client: llm, model: "claude-haiku-5-5" } });
 
     expect((await gql(app, MUTATION, { id: String(f!.id) })).errors?.[0]?.extensions?.code).toBe("UNAUTHENTICATED");
 

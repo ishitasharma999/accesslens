@@ -931,7 +931,7 @@ call model
 The assistant's **full** `content` is appended to the history each turn (it includes thinking blocks, which must be passed back unchanged).
 
 ### Model and request settings
-- Model `claude-opus-5-5` (configurable with `ANTHROPIC_MODEL`).
+- Model `claude-haiku-5-5` (configurable with `ANTHROPIC_MODEL`). It started as `claude-opus-5-5`; for a short explanation the cheapest model is enough, at $0.10 / $0.50 per million input / output tokens, about 40x less than Opus 5.5. With the 20-per-user-per-hour cap and prepaid credits with auto-reload off, the worst case cost is bounded by the credit balance.
 - Thinking is always on for this model; depth is controlled with `output_config.effort`, set explicitly to `medium`.
 - Tools use `strict: true` with `additionalProperties: false`, so tool inputs always match the schema. Inputs are still validated with zod: never trust model output blindly.
 - `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`): if a safety classifier declines, the API retries on a fallback model inside the same call. If the whole chain declines, `stop_reason` is `refusal`.

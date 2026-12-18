@@ -202,7 +202,7 @@ hash = sha256( prev_hash + canonicalJSON({ occurredAt, actor, action, entityType
 
 ## LLM explanations and redaction
 
-`explainFindingRisk(findingId)` asks Claude (`claude-opus-5-5`) to explain a finding. The model looks up facts through two strict tools, `get_user_access` and `get_role_policy`, in a manual tool-use loop.
+`explainFindingRisk(findingId)` asks Claude (`claude-haiku-5-5`, the cheapest current model) to explain a finding. The model looks up facts through two strict tools, `get_user_access` and `get_role_policy`, in a manual tool-use loop.
 
 - **Pseudonymization**: every name, name part, email and GitHub login known to the system is replaced by one pseudonym per person (`USER_3`). Tool inputs are mapped back to real logins on the server; tool results are redacted again before they are returned to the model; the final answer is mapped back for the reader.
 - **Guard**: `callModel` is the only function that talks to the model. It serializes everything we send (system prompt, tools, the finding, tool results) and throws `PiiLeakError` **before** sending if any known value appears (case-insensitive, whole word). It fails closed, and its error message never contains the value.
