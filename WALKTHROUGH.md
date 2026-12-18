@@ -1018,6 +1018,13 @@ Status: live at https://accesslens-1w0t.onrender.com since 2026-12-18.
 - The first deploy built, ran all migrations against the empty Neon database, passed `/healthz` and went live in under a minute.
 - The first admin was created with `npm run user:create` pointed at the Neon database from a laptop (the same bootstrap as locally), and a GraphQL `login` against the live URL returned a token.
 - Checked live: `GET /healthz` returns `{"status":"ok","db":"ok"}`, GraphQL answers.
+- **LLM in production**: the Anthropic key lives in its own Console workspace with a **$5 monthly spend limit**, on prepaid credits with no payment method, so the worst case is the limit, never a bill. Together with the model choice (Haiku 5.5) and the 20-per-user-per-hour quota, cost stays bounded even on a public URL; only accounts an admin creates can call it anyway.
+- **Auto-deploy**: the Render GitHub app is installed on this one repository only, and the service's auto-deploy trigger is `checksPass`: a push to `main` deploys only after the CI workflow is green.
+
+### A real incident: the PII guard blocked production (and was right to)
+The first live `explainFindingRisk` call failed with `PII_BLOCKED`. Cause: the first admin had been created with the display name "Prod Admin". The pseudonymizer treats every part of an app user's name as identifying (a first name alone identifies people in a small company), so "admin" became a protected value, and "admin" also appears in the system prompt and tool descriptions ("whether org admin is allowed"). The leak guard saw a "known personal value" in the outgoing request and refused.
+
+The guard failed **closed**, which is the correct behavior: a false positive costs one blocked explanation, a false negative would send personal data to a third party. The fix was data, not code: the admin was renamed to a person-like name. Lesson for operators: give users real names, not role words, because names are treated as personal data everywhere in the LLM path.
 
 ### Files added or changed
 
