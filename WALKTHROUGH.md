@@ -1247,3 +1247,33 @@ Why this is safe: the guard exists to stop data about people from reaching the m
 ### Verification
 `npm test`: 173 of 173 pass. Locally, the Explain button that failed before now returns an explanation.
 
+
+## Improvement: a sample company for the live demo
+
+The real test GitHub org has one member, so the live demo showed a single finding. A drift engine is easier to judge when you can see every rule fire.
+
+### What was added
+- `data/sample-org/roster.csv` (7 people) and `data/sample-org/github-snapshot.json` (6 members, 3 teams, 4 repos plus an outside collaborator). Every login starts with `sample-` and every email ends in `.example`, so nobody mistakes it for real data.
+- `src/demo/sample-org.ts`: reads both files (the snapshot is validated with zod, the roster with the normal `parseRoster`), then uses the same `importRoster` and `saveSnapshot` as the real pipeline. No separate code path.
+- `saveSnapshot` takes an `actor`, so the audit log says `system:sample-data` instead of pretending it was a GitHub sync.
+- `npm run demo:load` loads it and runs a drift check. It refuses when `GITHUB_ORG` and `GITHUB_TOKEN` are set, because the hourly sync would replace the sample snapshot (`--force` overrides).
+
+### What the data shows
+| Person | Situation | Finding |
+| --- | --- | --- |
+| Maya, Ravi | access matches their role | none |
+| Daniel | terminated, still has write on `api` | ORPHANED_ACCOUNT, critical |
+| Lena | contractor whose end date passed, HR never set terminated | ORPHANED_ACCOUNT, critical |
+| Sofia | engineer with admin on `payments`, and in the `security` team | PRIVILEGE_CREEP, high and medium |
+| Tom | security engineer who is still an org owner | STALE_ADMIN, high |
+| `sample-build-bot`, `sample-old-freelancer` | access, but not in the roster | UNMAPPED_ACCOUNT, high |
+| Grace | no GitHub account | none |
+
+### Production
+On Render, `GITHUB_ORG` and `GITHUB_TOKEN` were removed so the scheduler keeps evaluating the stored sample snapshot every hour. To go back to the real org: set both again; the next hourly run syncs GitHub and the drift run resolves the sample findings automatically.
+
+### Test (`test/sample-org.test.ts`)
+Loads the sample, runs drift, and checks the exact list of 7 findings, that the two clean people produce none, and that the audit chain is still valid. If someone edits the sample files or the policy and breaks the demo, CI fails.
+
+### Interview angle
+"The demo data goes through the same import and snapshot code as production data, and a test pins the expected findings, so the demo cannot silently drift from what the engine does."

@@ -13,7 +13,8 @@ export interface SyncSummary {
 // Inside the transaction the old rows are deleted and the new ones inserted;
 // other connections keep seeing the old snapshot until COMMIT, so the drift
 // engine never reads a half-written state.
-export async function saveSnapshot(db: Db, snapshot: GithubSnapshot): Promise<SyncSummary> {
+// actor says who wrote it: the GitHub sync, or the sample data loader.
+export async function saveSnapshot(db: Db, snapshot: GithubSnapshot, actor = "system:github-sync"): Promise<SyncSummary> {
   await db.transaction(async (tx) => {
     await tx.delete(githubRepoPermissions);
     await tx.delete(githubTeamMemberships);
@@ -29,7 +30,7 @@ export async function saveSnapshot(db: Db, snapshot: GithubSnapshot): Promise<Sy
       await tx.insert(githubRepoPermissions).values(snapshot.repoPermissions);
     }
     await appendAudit(tx, {
-      actor: "system:github-sync",
+      actor,
       action: "github.synced",
       entityType: "github_snapshot",
       entityId: "org",

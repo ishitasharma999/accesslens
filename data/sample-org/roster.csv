@@ -1,0 +1,8 @@
+name,email,role,status,end_date,github_login
+Maya Chen,maya.chen@sample-org.example,engineering_manager,active,,sample-maya
+Ravi Kumar,ravi.kumar@sample-org.example,senior_engineer,active,,sample-ravi
+Daniel Okafor,daniel.okafor@sample-org.example,engineer,terminated,2026-11-28,sample-daniel
+Lena Fischer,lena.fischer@sample-org.example,contractor,active,2026-12-01,sample-lena
+Sofia Alvarez,sofia.alvarez@sample-org.example,engineer,active,,sample-sofia
+Tom Becker,tom.becker@sample-org.example,security_engineer,active,,sample-tom
+Grace Liu,grace.liu@sample-org.example,security_engineer,active,,

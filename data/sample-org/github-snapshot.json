@@ -1,0 +1,33 @@
+{
+  "members": [
+    { "login": "sample-maya", "githubId": 900001, "orgRole": "admin" },
+    { "login": "sample-ravi", "githubId": 900002, "orgRole": "member" },
+    { "login": "sample-daniel", "githubId": 900003, "orgRole": "member" },
+    { "login": "sample-sofia", "githubId": 900005, "orgRole": "member" },
+    { "login": "sample-tom", "githubId": 900006, "orgRole": "admin" },
+    { "login": "sample-build-bot", "githubId": 900008, "orgRole": "member" }
+  ],
+  "teamMemberships": [
+    { "teamSlug": "engineering", "login": "sample-maya" },
+    { "teamSlug": "leads", "login": "sample-maya" },
+    { "teamSlug": "engineering", "login": "sample-ravi" },
+    { "teamSlug": "on-call", "login": "sample-ravi" },
+    { "teamSlug": "engineering", "login": "sample-daniel" },
+    { "teamSlug": "engineering", "login": "sample-sofia" },
+    { "teamSlug": "security", "login": "sample-sofia" },
+    { "teamSlug": "security", "login": "sample-tom" }
+  ],
+  "repoPermissions": [
+    { "repo": "api", "login": "sample-maya", "permission": "admin" },
+    { "repo": "web", "login": "sample-maya", "permission": "admin" },
+    { "repo": "api", "login": "sample-ravi", "permission": "maintain" },
+    { "repo": "web", "login": "sample-ravi", "permission": "write" },
+    { "repo": "api", "login": "sample-daniel", "permission": "write" },
+    { "repo": "web", "login": "sample-lena", "permission": "read" },
+    { "repo": "api", "login": "sample-sofia", "permission": "write" },
+    { "repo": "payments", "login": "sample-sofia", "permission": "admin" },
+    { "repo": "api", "login": "sample-tom", "permission": "triage" },
+    { "repo": "deploy-scripts", "login": "sample-build-bot", "permission": "write" },
+    { "repo": "web", "login": "sample-old-freelancer", "permission": "read" }
+  ]
+}
